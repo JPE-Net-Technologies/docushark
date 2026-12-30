@@ -27,6 +27,7 @@ import {
   getLazyCategoryStates,
   preloadAllLazyCategories,
 } from '../storage/builtinIcons';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 import { blobStorage } from '../storage/BlobStorage';
 import { sanitizeSvg, validateSvg, svgToDataUrl, extractViewBox } from '../utils/svgUtils';
 
@@ -128,6 +129,8 @@ const initialState: IconLibraryState = {
  * In-memory cache for fetched SVG content (file-based icons).
  */
 const svgContentCache = new Map<string, string>();
+
+const sharedIcons = sharedBetweenTabs<Pick<IconLibraryState, 'customIcons'>>('docushark-icon-library');
 
 /**
  * Icon library store.
@@ -532,12 +535,15 @@ export const useIconLibraryStore = create<IconLibraryState & IconLibraryActions>
     }),
     {
       name: 'docushark-icon-library',
+      storage: sharedIcons.storage,
       partialize: (state) => ({
         customIcons: state.customIcons,
       }),
     }
   )
 );
+
+sharedIcons.follow(useIconLibraryStore);
 
 /**
  * Initialize the icon library store.

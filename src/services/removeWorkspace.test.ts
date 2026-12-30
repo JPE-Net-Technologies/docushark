@@ -61,6 +61,9 @@ vi.mock('../store/storageRoom', () => ({ forgetKeptFiles }));
 const forgetRefusedSaves = vi.hoisted(() => vi.fn());
 vi.mock('../store/refusedSaves', () => ({ forgetRefusedSaves }));
 
+import { doneMaking, isBeingMade, startMaking } from '../store/beingMade';
+import { isWanted, want } from '../store/wantedDocument';
+import type { DiagramDocument } from '../types/Document';
 import { removeCurrentWorkspace } from './removeWorkspace';
 
 describe('removeCurrentWorkspace', () => {
@@ -107,6 +110,23 @@ describe('removeCurrentWorkspace', () => {
     expect(newDocument).toHaveBeenCalledWith(undefined, { discardOpen: false });
     expect(Object.keys(h.stored)).toEqual(['elsewhere']);
     expect(purgeLocalDocRoom).not.toHaveBeenCalledWith('elsewhere');
+  });
+
+  it('forgets the new documents that it doesn’t have yet, and no other workspace’s', async () => {
+    const blank = (id: string) => ({ id, name: 'Untitled Document' }) as DiagramDocument;
+    startMaking(blank('new'), 'default', () => true);
+    startMaking(blank('elsewhere'), 'ws-b', () => true);
+    h.stored = { new: { isRelayDocument: true }, elsewhere: { isRelayDocument: true } };
+    await removeCurrentWorkspace();
+    expect([isBeingMade('new'), isBeingMade('elsewhere'), Object.keys(h.stored)]).toEqual([false, true, ['elsewhere']]);
+    expect(purgeLocalDocRoom).toHaveBeenCalledWith('new');
+    doneMaking('elsewhere');
+  });
+
+  it('a document that was clicked, and is still being fetched, isn’t waited for any more', async () => {
+    const clicked = want('doc-1');
+    await removeCurrentWorkspace();
+    expect(isWanted(clicked)).toBe(false);
   });
 
   it('drops its queued saves while its documents can still be told apart (DSK-320)', async () => {

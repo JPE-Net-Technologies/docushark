@@ -13,7 +13,6 @@ import { Doc as YDoc, applyUpdate, encodeStateAsUpdate } from 'yjs';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
-import { useCollectionStore } from '../store/collectionStore';
 import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
@@ -103,9 +102,8 @@ describe('a document whose content the workspace has lost', () => {
   });
 
   it('is the document again once its copy is put back, onto the version in the list', async () => {
-    const id = await openLost();
+    const id = await openLost({ body: { ...savedDocument(), collectionId: 'c1' } });
     relay.docs.get(id)!.version = 7;
-    act(() => useCollectionStore.setState({ assignments: { [id]: 'c1' } }));
     draw('early');
     await settle();
     const reasons: unknown[] = [];
@@ -809,7 +807,7 @@ describe('a document whose content the workspace has lost, and whose saved copy 
     const id = 'noted';
     const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
     await openFromList(id);
-    const makeRoom = fillStorage(`${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`);
+    const makeRoom = fillStorage((key) => key === `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`);
     loadSyncData(id, synced);
     await settle();
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
@@ -825,7 +823,7 @@ describe('a document whose content the workspace has lost, and whose saved copy 
     const id = 'listed';
     const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
     await openFromList(id);
-    const makeRoom = fillStorage(STORAGE_KEYS.DOCUMENT_INDEX);
+    const makeRoom = fillStorage((key) => key === STORAGE_KEYS.DOCUMENT_INDEX);
     loadSyncData(id, synced);
     await settle();
     expect(drawn()).toEqual(['colleague', 'theirs']);

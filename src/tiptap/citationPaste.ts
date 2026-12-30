@@ -20,6 +20,7 @@ import type { EditorView } from '@tiptap/pm/view';
 import { normalizeDoi, resolveDoi } from '../services/citations/ingest';
 import { importReferences } from '../services/citations/referenceImport';
 import { referencePreview } from '../services/citations/preview';
+import { willLandIn } from '../services/stillThere';
 import { useReferenceStore } from '../store/referenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 
@@ -41,10 +42,18 @@ function refIdForDoi(doi: string): string | undefined {
 
 async function resolveAndCite(view: EditorView, bareDoi: string, from: number, to: number): Promise<void> {
   const notify = useNotificationStore.getState();
+  const mustStillFit = willLandIn('document');
   const result = await resolveDoi(bareDoi);
   if (result.report.errors.length > 0 || result.items.length === 0) {
     notify.error(result.report.errors[0] ?? `Couldn't resolve DOI ${bareDoi}`);
     return; // leave the pasted DOI text untouched
+  }
+
+  try {
+    mustStillFit(`The source for ${bareDoi}`);
+  } catch (error) {
+    notify.warning((error as Error).message); // the DOI stays, as the text that it is
+    return;
   }
 
   const resolved = result.items[0]!;
@@ -57,6 +66,7 @@ async function resolveAndCite(view: EditorView, bareDoi: string, from: number, t
   // there — otherwise a subsequent edit would be clobbered; just keep the ref.
   const untouched =
     !!citation &&
+    !view.isDestroyed &&
     to <= view.state.doc.content.size &&
     view.state.doc.textBetween(from, to) === bareDoi;
 

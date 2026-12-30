@@ -8,6 +8,7 @@ import { isFile } from '../shapes/Shape';
 import { blobStorage } from '../storage/BlobStorage';
 import { evictBlob } from '../storage/blobResolver';
 import { uploadRejectionReason } from '../storage/uploadLimits';
+import { mustStillBeEditable } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -20,6 +21,7 @@ import {
 import { generateThumbnail, type ThumbnailResult } from './ThumbnailGenerator';
 import { validateFileIntegrity } from './FileIntegrityValidator';
 import { canImportIntoDocument } from './FileImportService';
+import { MOVED_ON, samePage } from './stillThere';
 
 export interface ReplaceResult {
   success: boolean;
@@ -61,6 +63,8 @@ export async function replaceFileContents(
     return { success: false, error: 'Shape is not a file shape' };
   }
   const oldBlobRef = shape.blobRef;
+  // Storing the file and drawing its preview take a while.
+  const isHere = samePage('canvas');
 
   const sanitizedName = sanitizeFileName(newFile.name);
 
@@ -98,9 +102,6 @@ export async function replaceFileContents(
       };
     }
 
-    // Push history before making changes
-    useHistoryStore.getState().push('Replace file');
-
     // Store the new blob
     const newBlobRef = await blobStorage.saveBlob(
       new Blob([newFile], { type: mimeType }),
@@ -137,7 +138,12 @@ export async function replaceFileContents(
       };
     }
 
+    if (!isHere()) throw new Error(MOVED_ON);
+    mustStillBeEditable();
+    if (!useDocumentStore.getState().shapes[shapeId]) throw new Error('it was deleted meanwhile');
+
     // Update the shape
+    useHistoryStore.getState().push('Replace file');
     useDocumentStore.getState().updateShape(shapeId, update);
 
     // Drop the replaced content's cached object URL so nothing keeps serving

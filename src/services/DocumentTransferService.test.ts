@@ -12,11 +12,13 @@ import {
   TransferState,
   TransferServiceDeps,
   resetTransferService,
+  TRANSFER_STORAGE_KEY,
 } from './DocumentTransferService';
 import type { DiagramDocument } from '../types/Document';
 import { getDocumentMetadata } from '../types/Document';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { RelayError } from '../api/relayClient';
+import { AssetUploadError } from './transferErrors';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -66,6 +68,10 @@ function createMockDeps(overrides: Partial<TransferServiceDeps> = {}): TransferS
     deleteFromHost: vi.fn().mockResolvedValue(undefined),
     isOnHost: vi.fn().mockResolvedValue(true),
     removeDocument: vi.fn((id: string) => void documents.delete(id)),
+    restorePersonal: vi.fn((doc: DiagramDocument) => void documents.set(doc.id, doc)),
+    workspace: () => 'ws1',
+    takeBackFromHost: vi.fn().mockResolvedValue(undefined),
+    goOnUnderAnotherId: vi.fn(),
     openDocument: vi.fn().mockResolvedValue(undefined),
     takeWhole: vi.fn(async (id: string) => documents.get(id)!),
     isAuthenticated: vi.fn(() => true),
@@ -117,9 +123,30 @@ describe('DocumentTransferService', () => {
       expect(result).toMatchObject({ success: false, rolledBack: true, code: 'version_conflict' });
     });
 
+    it.each([
+      ['its files didn’t get there', new AssetUploadError('1 of 2'), 0],
+      ['it was refused', new RelayError(507, '/api/docs/doc-123', 'full'), 0],
+      ['a gateway answered', new RelayError(502, '/api/docs/doc-123', 'bad gateway'), 1],
+      ['nothing answered', new TypeError('Failed to fetch'), 1],
+    ])('asks for its deletion there only when it can be there: %s', async (_, error, asked) => {
+      deps.saveToHost = vi.fn().mockRejectedValue(error);
+      await service.transferToRelay(testDoc.id);
+      expect(vi.mocked(deps.takeBackFromHost).mock.calls).toEqual(Array(asked).fill([testDoc.id]));
+      expect(deps.restorePersonal).toHaveBeenCalledTimes(1);
+      // Its id is taken there by a deleted document then.
+      expect(vi.mocked(deps.goOnUnderAnotherId).mock.calls).toEqual(Array(asked).fill([testDoc.id]));
+    });
+
+    it('goes on under its own id when it couldn’t be deleted there: the next try can find it', async () => {
+      deps.saveToHost = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      deps.takeBackFromHost = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      expect(await service.transferToRelay(testDoc.id)).toMatchObject({ success: false, rolledBack: true });
+      expect(deps.goOnUnderAnotherId).not.toHaveBeenCalled();
+    });
+
     it('classifies the relay not answering in time as a timeout', async () => {
-      deps.saveToHost = vi.fn(() => new Promise<void>(() => {}));
-      const result = await service.transferToRelay(testDoc.id, { timeout: 10 });
+      deps.saveToHost = vi.fn().mockRejectedValue(new RelayError(504, '/api/docs/doc-123', 'Request timed out after 120000ms'));
+      const result = await service.transferToRelay(testDoc.id);
       expect(result).toMatchObject({ success: false, code: 'timeout' });
     });
 
@@ -170,20 +197,17 @@ describe('DocumentTransferService', () => {
       );
     });
 
-    it('skips server sync when not authenticated', async () => {
+    it('is no move when nobody is signed in: nothing is sent, and the document stays as it is', async () => {
       deps.isAuthenticated = vi.fn(() => false);
-
-      const result = await service.transferToRelay(testDoc.id);
-
-      expect(result.success).toBe(true);
-      expect(deps.saveToHost).not.toHaveBeenCalled();
+      expect(await service.transferToRelay(testDoc.id)).toMatchObject({ success: false, code: 'unauthorized', rolledBack: true });
+      expect([deps.saveToHost, deps.takeBackFromHost].map((asked) => vi.mocked(asked).mock.calls)).toEqual([[], []]);
+      expect(deps.loadDocument(testDoc.id)).toEqual(testDoc);
     });
 
-    it('skips server sync when skipServerSync option is true', async () => {
-      const result = await service.transferToRelay(testDoc.id, { skipServerSync: true });
-
-      expect(result.success).toBe(true);
-      expect(deps.saveToHost).not.toHaveBeenCalled();
+    it('is in the workspace though its copy here was removed meanwhile, and the next one can go', async () => {
+      deps.saveToHost = vi.fn(async () => void (deps.loadDocument = () => null));
+      expect(await service.transferToRelay(testDoc.id)).toEqual({ success: true });
+      expect([service.isTransferInProgress(), localStorage.getItem('docushark-pending-transfer')]).toEqual([false, null]);
     });
 
     it('fails if document not found', async () => {
@@ -212,10 +236,7 @@ describe('DocumentTransferService', () => {
 
       expect(result.success).toBe(false);
       expect(result.rolledBack).toBe(true);
-      expect(deps.saveDocument).toHaveBeenLastCalledWith(expect.objectContaining({
-        id: originalDoc.id,
-        isRelayDocument: false,
-      }));
+      expect(deps.restorePersonal).toHaveBeenCalledExactlyOnceWith(originalDoc);
     });
 
     it('calls onProgress callback with state updates', async () => {
@@ -467,6 +488,75 @@ describe('DocumentTransferService', () => {
     });
   });
 
+  describe('with another tab', () => {
+    /** What browsers have for that, and jsdom doesn't: who asks waits for the one before, or hears that it's taken. */
+    function giveLocks(): void {
+      let isHeld = false;
+      const waiting: (() => void)[] = [];
+      const request = async (_name: string, options: unknown, run = options as (lock: object | null) => unknown) => {
+        const isAsking = (options as { ifAvailable?: boolean }).ifAvailable;
+        if (isHeld && isAsking) return run(null);
+        if (isHeld) await new Promise<void>((resolve) => waiting.push(resolve));
+        isHeld = true;
+        try {
+          return await run({});
+        } finally {
+          isHeld = false;
+          waiting.shift()?.();
+        }
+      };
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+    }
+    /** A move that lasts until it's told to end. */
+    async function moveHere() {
+      let end = () => {};
+      const saveToHost = vi.fn(() => new Promise<void>((resolve) => (end = resolve)));
+      const moving = new DocumentTransferService({ ...deps, saveToHost }).transferToRelay('one');
+      await vi.waitFor(() => expect(saveToHost).toHaveBeenCalled());
+      return { moving, end: () => end() };
+    }
+    beforeEach(() => {
+      giveLocks();
+      deps = createMockDeps();
+      for (const id of ['one', 'two']) deps.saveDocument(createTestDocument({ id }));
+    });
+    afterEach(() => void Reflect.deleteProperty(navigator, 'locks'));
+
+    it('says that it holds the lock, for the tabs that are open already', async () => {
+      const isLocked = () => (JSON.parse(localStorage.getItem(TRANSFER_STORAGE_KEY)!) as { isLocked: boolean }).isLocked;
+      let { moving, end } = await moveHere();
+      const withLocks = isLocked();
+      end();
+      await moving;
+      Reflect.deleteProperty(navigator, 'locks');
+      deps.saveDocument(createTestDocument({ id: 'one' }));
+      ({ moving, end } = await moveHere());
+      expect([withLocks, isLocked()]).toEqual([true, false]);
+      end();
+      await moving;
+    });
+
+    it('leaves a move alone that runs there, when the app is started here', async () => {
+      const { moving, end } = await moveHere();
+      const other = { ...deps, saveDocument: vi.fn(), takeBackFromHost: vi.fn(async () => {}), restorePersonal: vi.fn() };
+      const recovery = new DocumentTransferService(other).recoverPendingTransfer();
+      await new Promise((resolve) => setTimeout(resolve));
+      end();
+      expect([(await moving).success, await recovery]).toEqual([true, null]);
+      expect([other.saveDocument, other.takeBackFromHost, other.restorePersonal].flatMap((each) => each.mock.calls)).toEqual([]);
+    });
+
+    it('moves one document at a time: there’s one note of what to do after a crash', async () => {
+      const { moving, end } = await moveHere();
+      const noted = localStorage.getItem('docushark-pending-transfer');
+      expect(await new DocumentTransferService(deps).transferToRelay('two')).toEqual({ success: false, error: 'Another transfer is in progress' });
+      expect([noted, localStorage.getItem('docushark-pending-transfer')]).toEqual([expect.stringContaining('"documentId":"one"'), noted]);
+      end();
+      await moving;
+      expect((await new DocumentTransferService(deps).transferToRelay('two')).success).toBe(true);
+    });
+  });
+
   describe('transfer recovery', () => {
     it('recovers a preparing-state transfer by cleaning up', async () => {
       // Simulate interrupted transfer in preparing state
@@ -507,10 +597,8 @@ describe('DocumentTransferService', () => {
       expect(result).not.toBeNull();
       expect(result?.rolledBack).toBe(true);
       // Original document should be restored
-      expect(deps.saveDocument).toHaveBeenCalledWith(expect.objectContaining({
-        id: testDoc.id,
-        isRelayDocument: false,
-      }));
+      expect(deps.restorePersonal).toHaveBeenCalledExactlyOnceWith(testDoc);
+      expect(deps.saveDocument).not.toHaveBeenCalled();
     });
 
     it('returns null if no pending transfer', async () => {
@@ -539,19 +627,12 @@ describe('DocumentTransferService', () => {
   });
 
   describe('timeout handling', () => {
-    it('times out slow server operations', async () => {
-      deps.saveToHost = vi.fn().mockImplementation(() => {
-        return new Promise(() => {
-          // Never resolves
-        });
-      });
+    it('waits for as long as a document takes to be sent: its files go first', async () => {
+      deps.saveToHost = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 60)));
 
-      const result = await service.transferToRelay(testDoc.id, { timeout: 50 });
+      const result = await service.transferToRelay(testDoc.id, { timeout: 10 });
 
-      expect(result.success).toBe(false);
-      expect(result.rolledBack).toBe(true);
-      // Error message from rollback
-      expect(result.error).toContain('rolled back');
+      expect([result.success, vi.mocked(deps.restorePersonal).mock.calls]).toEqual([true, []]);
     });
   });
 
@@ -599,12 +680,10 @@ describe('DocumentTransferService', () => {
       expect(result.rolledBack).toBe(true);
     });
 
-    it('handles saveDocument throwing during rollback', async () => {
+    it('handles a document that can’t be stored again during rollback', async () => {
       deps.saveToHost = vi.fn().mockRejectedValue(new Error('Network error'));
-      deps.saveDocument = vi.fn().mockImplementation((doc: DiagramDocument) => {
-        if (doc.isRelayDocument === false) {
-          throw new Error('Storage full');
-        }
+      deps.restorePersonal = vi.fn(() => {
+        throw new Error('Storage full');
       });
 
       const result = await service.transferToRelay(testDoc.id);

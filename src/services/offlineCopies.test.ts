@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   /** Sends the files the workspace lacks. */
   upload: vi.fn<(hashes: string[]) => Promise<{ failed: number }>>(),
   pending: false,
+  /** The one that's signed in to. */
+  workspace: 'ws1',
   room: [] as Uint8Array[],
   roomCleared: false,
   /** Runs when the sync database is read, before anything is decided. */
@@ -20,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../api/relayConnection', () => ({ loadConnection: async () => ({ relayUrl: 'https://relay.example' }) }));
-vi.mock('../store/activeWorkspace', () => ({ activeWorkspaceId: () => 'ws1' }));
+vi.mock('../store/activeWorkspace', () => ({ activeWorkspaceId: () => mocks.workspace }));
 vi.mock('../collaboration/SyncStateManager', () => ({
   getSyncStateManager: () => ({ hasPendingChanges: () => mocks.pending }),
 }));
@@ -63,6 +65,7 @@ vi.mock('../collaboration/syncRoom', async (original) => ({
 import { removeOfflineCopy, type CopyStays } from './offlineCopies';
 import { RelayError } from '../api/relayClient';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
+import { doneMaking, startMaking } from '../store/beingMade';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 import { createBoard, createNote, withBoards, type WhiteboardState } from '../types/Whiteboard';
@@ -137,6 +140,7 @@ const STAYS: [string, CopyStays, () => void][] = [
   ['it is open here', 'open', () => void usePersistenceStore.setState({ currentDocumentId: 'plan' })],
   ['a save is queued for it', 'unsynced', () => void (mocks.pending = true)],
   ['a page made offline is still to be sent', 'unsynced', () => usePendingSyncPages.getState().markPending('p9', 'plan')],
+  ['it’s a new one, and the workspace doesn’t have all of it yet', 'unsynced', () => startMaking(plan(), 'ws1', () => true)],
   [
     'a save of it was refused for good (DSK-315)',
     'unsynced',
@@ -166,7 +170,8 @@ const STAYS: [string, CopyStays, () => void][] = [
 describe('removing an offline copy (DSK-310)', () => {
   beforeEach(() => {
     localStorage.clear();
-    Object.assign(mocks, { pending: false, roomCleared: false, whileReading: () => {}, whileRemoving: () => {} });
+    doneMaking('plan');
+    Object.assign(mocks, { pending: false, workspace: 'ws1', roomCleared: false, whileReading: () => {}, whileRemoving: () => {} });
     usePendingSyncPages.setState({ pending: {} });
     mocks.reclaim.mockClear();
     mocks.getYdoc.mockReset();
@@ -174,6 +179,17 @@ describe('removing an offline copy (DSK-310)', () => {
     mocks.upload.mockReset().mockResolvedValue({ failed: 0 });
     synced();
     cached();
+  });
+
+  it('keeps it when another workspace is signed in to by the time its files have been sent', async () => {
+    cached({ blobReferences: [PHOTO] });
+    mocks.getYdoc.mockResolvedValue(null);
+    mocks.upload.mockImplementation(async () => {
+      mocks.workspace = 'ws2';
+      return { failed: 0 };
+    });
+    expect(await removeOfflineCopy('plan')).toBe('unreachable');
+    expect([mocks.upload.mock.calls.length, here(), mocks.reclaim.mock.calls]).toEqual([1, EVERYTHING, []]);
   });
 
   it('removes everything kept here for it', async () => {

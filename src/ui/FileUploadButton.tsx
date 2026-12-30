@@ -11,6 +11,7 @@ import { Paperclip } from 'lucide-react';
 
 import { Icon } from './icons';
 import { useTiptapEditor } from './TiptapEditorContext';
+import { willLandIn } from '../services/stillThere';
 import { uploadProseFile } from './proseFileUpload';
 import { registerSlashUiHandler } from '../tiptap/slashCommands';
 import { useNotificationStore } from '../store/notificationStore';
@@ -31,8 +32,10 @@ export function FileUploadButton({ className, description, slashTarget = false }
 
   const handleFileSelect = async (file: File) => {
     setIsUploading(true);
+    const mustStillFit = willLandIn('prose');
     try {
       const attrs = await uploadProseFile(file);
+      mustStillFit(`“${file.name}”`, editor);
       // Insert after the write succeeds: a chip pointing at a blob that failed
       // to store would render as permanently unavailable.
       editor?.chain().focus().insertFileRef(attrs).run();

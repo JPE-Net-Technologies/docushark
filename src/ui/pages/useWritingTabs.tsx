@@ -446,7 +446,7 @@ export function useWritingTabs(lit: string | null): TabPart {
           type="button"
           className={`page-group-chip ${dropBefore ? 'drop-before' : ''}`.trim()}
           data-group-chip={rootId}
-          style={{ background, color: text }}
+          style={{ backgroundColor: background, color: text }}
           aria-expanded={!isFolded}
           aria-label={`${label}: group of ${count} pages, ${isFolded ? 'folded' : 'open'}`}
           title={isFolded ? `Show the ${count} pages in “${label}”` : `Fold “${label}”`}

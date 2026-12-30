@@ -22,6 +22,7 @@ import {
   BlobSyncService,
   type BlobSyncProgress,
   type BlobSyncResult,
+  type BlobUploadOptions,
 } from '../collaboration/BlobSyncService';
 
 /** Share entry shape carried by the store's `updateDocumentShares`. */
@@ -141,8 +142,9 @@ export class RestDocumentProvider {
   async uploadBlobs(
     hashes: string[],
     onProgress?: (progress: BlobSyncProgress) => void,
+    options?: BlobUploadOptions,
   ): Promise<BlobSyncResult> {
-    return this.blobSync.ensureBlobsUploaded(hashes, onProgress);
+    return this.blobSync.ensureBlobsUploaded(hashes, onProgress, options);
   }
 
   /**

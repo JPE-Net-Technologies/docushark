@@ -14,7 +14,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { useSessionStore } from '../store/sessionStore';
-import { activeDocReadOnlyReason, cannotAddNotice } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, cannotAddNotice, mustStillBeEditable } from '../store/documentRegistry';
 import {
   detectFileCategory,
   getMimeType,
@@ -23,6 +23,7 @@ import {
 } from '../utils/fileUtils';
 import { generateThumbnail, type ThumbnailResult } from './ThumbnailGenerator';
 import { validateFileIntegrity } from './FileIntegrityValidator';
+import { MOVED_ON, samePage } from './stillThere';
 
 export interface FileImportError {
   fileName: string;
@@ -68,6 +69,8 @@ export async function importFiles(
   files: FileList | File[],
   worldPosition: Vec2,
   context: ImportContext,
+  // Storing a file and drawing its preview take a while.
+  isHere = samePage('canvas'),
 ): Promise<ImportResult> {
   const shapeIds: string[] = [];
   const errors: FileImportError[] = [];
@@ -78,13 +81,12 @@ export async function importFiles(
     const fileArray = Array.from(files);
     const count = fileArray.length;
 
-    useHistoryStore.getState().push(`Import ${count} file(s)`);
-
     for (let i = 0; i < fileArray.length; i++) {
       const file = fileArray[i]!;
       const sanitizedName = sanitizeFileName(file.name);
 
       try {
+        if (!isHere()) throw new Error(MOVED_ON);
         // Validate
         const validationError = validateFileForEmbed(file);
         if (validationError !== null) {
@@ -177,6 +179,10 @@ export async function importFiles(
           }),
         };
 
+        if (!isHere()) throw new Error(MOVED_ON);
+        mustStillBeEditable();
+        // One undo step for all of them, after what was drawn while they were stored.
+        if (shapeIds.length === 0) useHistoryStore.getState().push(`Import ${count} file(s)`);
         useDocumentStore.getState().addShape(fileShape);
         context.engine.spatialIndex.insert(fileShape);
 
@@ -192,7 +198,7 @@ export async function importFiles(
 
     context.engine.requestRender();
 
-    if (shapeIds.length > 0) {
+    if (shapeIds.length > 0 && isHere()) {
       useSessionStore.getState().select(shapeIds);
       useSessionStore.getState().setActiveTool('select');
     }
@@ -202,8 +208,9 @@ export async function importFiles(
     if (errors.length === 0 && shapeIds.length > 0) {
       notifications.success(`Imported ${shapeIds.length} file(s)`);
     } else if (shapeIds.length > 0 && errors.length > 0) {
+      const reason = errors.some(({ error }) => error === MOVED_ON) ? `: ${MOVED_ON}` : '';
       notifications.warning(
-        `Imported ${shapeIds.length} file(s), ${errors.length} failed`,
+        `Imported ${shapeIds.length} file(s), ${errors.length} failed${reason}`,
       );
     } else if (shapeIds.length === 0) {
       // Surface the actual reason so an import can never fail silently.

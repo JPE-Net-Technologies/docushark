@@ -31,6 +31,7 @@ import { getFileTypeLucideIcon } from '../utils/fileTypeIcons';
 import { Icon } from './icons';
 import type { FileDescriptor } from './fileDescriptor';
 import { citePdf, citeDoi, citeMinimal, type CitePdfStatus } from '../services/citations/citePdf';
+import { MOVED_ON } from '../services/stillThere';
 import { useNotificationStore } from '../store/notificationStore';
 import { activeDocReadOnlyReason, cannotAddNotice, useActiveDocReadOnly } from '../store/documentRegistry';
 import './FileViewerModal.css';
@@ -240,6 +241,8 @@ function OpenFile({
     } else if (status === 'read-only') {
       const reason = activeDocReadOnlyReason();
       if (reason !== null) notifications.info(cannotAddNotice(reason));
+    } else if (status === 'moved-on') {
+      notifications.info(`The reference wasn’t added: ${MOVED_ON}.`);
     }
   }, []);
 

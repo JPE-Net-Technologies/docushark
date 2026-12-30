@@ -9,6 +9,7 @@
 
 import { blobStorage } from './BlobStorage';
 import {
+  addFileDetails,
   createArchiveZip,
   collectBlobsForDocuments,
   computeChecksum,
@@ -194,7 +195,7 @@ export async function createBackup(
     }
 
     const blobIdArray = Array.from(blobIds);
-    progress({ phase: 'collecting', current: 0, total: blobIdArray.length, detail: 'Collecting blobs' });
+    progress({ phase: 'collecting', current: 0, total: blobIdArray.length, detail: 'Collecting files' });
 
     for (let i = 0; i < blobIdArray.length; i++) {
       const blobId = blobIdArray[i]!;
@@ -210,8 +211,10 @@ export async function createBackup(
       blobCount++;
       blobTotalSize += data.byteLength;
 
-      progress({ phase: 'collecting', current: i + 1, total: blobIdArray.length, detail: `Blob ${i + 1}/${blobIdArray.length}` });
+      progress({ phase: 'collecting', current: i + 1, total: blobIdArray.length, detail: `File ${i + 1} of ${blobIdArray.length}` });
     }
+
+    await addFileDetails(entries, checksums);
   }
 
   // ── Shape library items (IndexedDB) ─────────────────────────────────

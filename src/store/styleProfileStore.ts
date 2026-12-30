@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { nanoid } from 'nanoid';
 import type { BaseShape } from '../shapes/Shape';
+import { mergeChanges } from './mergeChanges';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 import { resolveStyleAdapter } from './styleProfile';
 import type {
   StyleProfileProperties,
@@ -203,7 +205,7 @@ const DEFAULT_PROFILES: StyleProfile[] = [
 ];
 
 /** Whether an id refers to a built-in default profile. */
-function isDefaultProfileId(id: string): boolean {
+export function isDefaultProfileId(id: string): boolean {
   return id.startsWith('default-');
 }
 
@@ -278,6 +280,27 @@ export function migrateStyleProfiles(persisted: unknown, version: number): Persi
     favoriteDefaultIds: Array.isArray(prev.favoriteDefaultIds) ? prev.favoriteDefaultIds : [],
   };
 }
+
+const personalOf = (profiles: StyleProfile[] = []) => profiles.filter((p) => p.scope !== 'workspace');
+
+/** These personal profiles beside our workspace's, which are each tab's own: another can be in another workspace. */
+function withOurWorkspace(personal: StyleProfile[], ours: StyleProfile[]): StyleProfile[] {
+  const workspace = ours.filter((p) => p.scope === 'workspace');
+  // One that this tab moved to the workspace is no longer personal.
+  const moved = new Set(workspace.map((p) => p.id));
+  return [...personal.filter((p) => !moved.has(p.id)), ...workspace];
+}
+
+const sharedProfiles = sharedBetweenTabs<PersistedStyleProfiles>('docushark-style-profiles', {
+  merge: (base, theirs, ours) => ({
+    profiles: withOurWorkspace(
+      mergeChanges(personalOf(base.profiles), personalOf(theirs.profiles), personalOf(ours.profiles)),
+      ours.profiles,
+    ),
+    favoriteDefaultIds: mergeChanges(base.favoriteDefaultIds, theirs.favoriteDefaultIds, ours.favoriteDefaultIds),
+    recentProfileIds: mergeChanges(base.recentProfileIds ?? [], theirs.recentProfileIds ?? [], ours.recentProfileIds ?? []),
+  }),
+});
 
 /**
  * Style profile store for managing reusable style presets.
@@ -438,6 +461,7 @@ export const useStyleProfileStore = create<StyleProfileState & StyleProfileActio
     {
       name: 'docushark-style-profiles',
       version: 3,
+      storage: sharedProfiles.storage,
       // Persist only user profiles + the default-favorite overlay; built-ins are
       // seeded from code at runtime (see merge) so they never drift or get
       // clobbered by a stale persisted copy.
@@ -461,6 +485,12 @@ export const useStyleProfileStore = create<StyleProfileState & StyleProfileActio
     }
   )
 );
+
+sharedProfiles.follow(useStyleProfileStore, ({ profiles, favoriteDefaultIds, recentProfileIds }, state) => ({
+  profiles: seedProfiles(withOurWorkspace(personalOf(profiles), state.profiles), favoriteDefaultIds),
+  favoriteDefaultIds,
+  recentProfileIds: recentProfileIds ?? [],
+}));
 
 /**
  * Options for extracting style properties from a shape.

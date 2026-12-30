@@ -257,8 +257,11 @@ export interface RelayPublishStatus {
 export interface RelayClientOptions {
   /** Origin of the relay, e.g. `http://localhost:9876`. No trailing slash. */
   baseUrl: string;
-  /** JWT token returned by `login()`. Optional — calls that need it will fail with 401 if missing. */
-  token?: string;
+  /**
+   * JWT token returned by `login()`, or how to find the one to use now. Optional
+   * — calls that need it will fail with 401 if missing.
+   */
+  token?: string | (() => string | undefined);
   /**
    * Override `fetch` for testing or for environments where the global
    * `fetch` isn't appropriate. Defaults to `globalThis.fetch`.
@@ -279,7 +282,7 @@ export interface RelayClientOptions {
 
 export class RelayClient {
   private baseUrl: string;
-  private token: string | undefined;
+  private token: string | (() => string | undefined) | undefined;
   private fetchImpl: typeof fetch;
   private onUnauthorized: (() => void) | undefined;
   private requestTimeoutMs: number;
@@ -301,7 +304,7 @@ export class RelayClient {
 
   /** Current bearer token (or undefined if unauthenticated). */
   getToken(): string | undefined {
-    return this.token;
+    return typeof this.token === 'function' ? this.token() : this.token;
   }
 
   /** Register/replace the 401 handler; pass undefined to remove. */
@@ -735,8 +738,9 @@ export class RelayClient {
     if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (opts.auth !== false && this.token !== undefined) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+    const token = opts.auth === false ? undefined : this.getToken();
+    if (token !== undefined) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
 
     const url = `${this.baseUrl}${path}`;
@@ -744,10 +748,11 @@ export class RelayClient {
     if (opts.body !== undefined) {
       init.body = JSON.stringify(opts.body);
     }
-    const wasAuthed = opts.auth !== false && this.token !== undefined;
-    const res = await this.fetchWithTimeout(url, init, opts.timeoutMs ?? this.requestTimeoutMs);
+    const wasAuthed = token !== undefined;
+    const timeoutMs = opts.timeoutMs ?? this.requestTimeoutMs;
+    const res = await this.fetchWithTimeout(url, init, timeoutMs);
     if (!res.ok) {
-      const err = await buildRelayError(res, url);
+      const err = await inTime(buildRelayError(res, url), url, timeoutMs);
       // JP-396: only a GENUINE token rejection should drop the signed-in
       // session. A transient relay-validation 401 (a cold-pod JWKS that isn't
       // loaded yet) must not — the same token succeeds once the relay warms.
@@ -760,7 +765,9 @@ export class RelayClient {
     if (res.status === 204) {
       return {} as T;
     }
-    return (await res.json()) as T;
+    // What's asked for can be a large document on a slow line. The answer to a change is short.
+    const answer = res.json() as Promise<T>;
+    return method === 'GET' ? answer : inTime(answer, url, timeoutMs);
   }
 
   private async requestRaw(
@@ -772,8 +779,9 @@ export class RelayClient {
     if (opts.contentType !== undefined) {
       headers['Content-Type'] = opts.contentType;
     }
-    if (this.token !== undefined) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+    const token = this.getToken();
+    if (token !== undefined) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
 
     const url = `${this.baseUrl}${path}`;
@@ -781,10 +789,11 @@ export class RelayClient {
     if (opts.body !== undefined) {
       init.body = opts.body;
     }
-    const wasAuthed = this.token !== undefined;
-    const res = await this.fetchWithTimeout(url, init, opts.timeoutMs ?? this.requestTimeoutMs);
+    const wasAuthed = token !== undefined;
+    const timeoutMs = opts.timeoutMs ?? this.requestTimeoutMs;
+    const res = await this.fetchWithTimeout(url, init, timeoutMs);
     if (!res.ok) {
-      const err = await buildRelayError(res, url);
+      const err = await inTime(buildRelayError(res, url), url, timeoutMs);
       // JP-396: only a GENUINE token rejection should drop the signed-in
       // session. A transient relay-validation 401 (a cold-pod JWKS that isn't
       // loaded yet) must not — the same token succeeds once the relay warms.
@@ -825,6 +834,16 @@ export class RelayClient {
       clearTimeout(timer);
     }
   }
+}
+
+/** The rest of an answer whose headers have come, or the error that `fetchWithTimeout` ends with. */
+function inTime<T>(reading: Promise<T>, url: string, timeoutMs: number): Promise<T> {
+  if (timeoutMs <= 0) return reading;
+  let timer: ReturnType<typeof setTimeout>;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new RelayError(504, url, `The answer wasn't complete after ${timeoutMs}ms`)), timeoutMs);
+  });
+  return Promise.race([reading, tooLong]).finally(() => clearTimeout(timer));
 }
 
 /**

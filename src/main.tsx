@@ -33,7 +33,7 @@ import GuestRoot from './guest/GuestRoot';
 import { bootGuestSession, guestTokenFromLocation } from './guest/guestSession';
 import { registerPwa } from './pwa/registerPwa';
 import { initInstallPrompt } from './pwa/installPrompt';
-import { handleAuthCallbackIfPresent } from './api/authCallback';
+import { handleAuthCallbackIfPresent, type Arrival } from './api/authCallback';
 import './index.css';
 // Adaptive motion budget (JP-101): also boots adaptiveBudget's device sampling
 // + reduced-motion root attribute via the CSS module's sibling import below.
@@ -49,7 +49,7 @@ import './fonts/applyDocumentFont';
 
 registerBundledFonts();
 
-function mountApp(authCallbackConsumed: boolean): void {
+function mountApp(arrival: Arrival | null): void {
   const root = document.getElementById('root');
   if (!root) {
     throw new Error('Root element not found');
@@ -57,7 +57,7 @@ function mountApp(authCallbackConsumed: boolean): void {
 
   ReactDOM.createRoot(root).render(
     <React.StrictMode>
-      <App authCallbackConsumed={authCallbackConsumed} />
+      <App arrival={arrival} />
     </React.StrictMode>
   );
 
@@ -101,8 +101,8 @@ if (guestToken) {
 } else {
   // Intercept the PWA web one-click handoff (`/auth/callback?handoff_code=…`)
   // before mounting: consume the code, connect the relay, then mount. A no-op on
-  // every other route (and in the Tauri build). The boolean it resolves with
-  // (`true` = it signed in on this load) is threaded to App so boot auto-sign-in
-  // doesn't double-connect on the callback route.
+  // every other route (and in the Tauri build). What it resolves with goes to
+  // App, so a sign-in on this load isn't followed by the saved session's, and
+  // somebody who comes back without one is told.
   void handleAuthCallbackIfPresent().then(mountApp);
 }

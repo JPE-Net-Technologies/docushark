@@ -17,15 +17,19 @@
  * engine-only (no "not syncing" toast).
  */
 
-import { useCollaborationStore } from './collaborationStore';
+import { useCollaborationStore, type CollaborationConfig } from './collaborationStore';
 import { isOfflineFirstEngineEnabled } from './offlineFirstEngine';
+import { isOpenDocument } from './openDocumentSource';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { activeWorkspaceId } from '../store/activeWorkspace';
+import { isBeingMade, startMaking } from '../store/beingMade';
 import { clearNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useConnectionStore, clearReconnectTerminal } from '../store/connectionStore';
 import { takeOnUserOf } from '../api/sessionUser';
 import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
+import type { DiagramDocument } from '../types/Document';
 
 /**
  * Who the session says you are until it has a token or the relay's answer to go
@@ -60,6 +64,10 @@ const PLACEHOLDER_USER = { id: 'pending', name: 'You', color: '#4a90d9' };
  *
  * Callers must only pass relay-backed doc ids; local-only docs are
  * renderer-owned and never get an engine (guarded here as a safety net).
+ *
+ * - No-op for a document that isn't open. Making one in the workspace, moving
+ *   one there and signing in all wait for the network before they come here, and
+ *   somebody can have opened another document by then.
  */
 /**
  * Purge a document's local prose CRDT room (the `host:docId` y-indexeddb DB) so a
@@ -98,7 +106,7 @@ export async function purgeLocalDocRoom(docId: string): Promise<void> {
 }
 
 export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
-  if (!docId) return;
+  if (!docId || !isOpenDocument(docId)) return;
 
   const collab = useCollaborationStore.getState();
 
@@ -142,8 +150,9 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
   // relay rejects, and risks a cross-client leak — see JP-64). Unknown records
   // are allowed through: the caller vouches it's a relay doc, and the registry
   // may not have caught up on a cold offline boot.
+  // Nor is one that the workspace is still being asked to make.
   const record = useDocumentRegistry.getState().getRecord(docId);
-  if (record?.type === 'local') {
+  if (record?.type === 'local' && !isBeingMade(docId)) {
     // Reaching here with a live session means we've left a relay doc for a
     // local one — leave the doc so it stops broadcasting and the presence frame
     // clears, but stay signed in to the relay (JP-188/JP-190). Defense for any
@@ -168,6 +177,7 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
 
   const conn = await loadConnection();
   if (!conn?.relayUrl) return; // No relay configured — leave the doc on the local path.
+  if (!isOpenDocument(docId)) return;
 
   // Another path may have started a session while we awaited `loadConnection`.
   const latest = useCollaborationStore.getState();
@@ -207,6 +217,31 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
     // Another tab may have saved it, for another person or workspace.
     takeOnUserOf(token);
   }
+}
+
+/**
+ * Start the session of a new document that the workspace is only now being asked
+ * to make (`beingMade.ts`), so that what's typed next goes into its Y.Doc. In the
+ * same tick, as the text would otherwise begin in another editor. Not without a
+ * sign-in to go by: the session then starts once the workspace has the document.
+ */
+export function startSessionOfNew(blank: DiagramDocument, keep: Parameters<typeof startMaking>[2]): void {
+  const signedIn = signedInRelay();
+  if (!signedIn || !isOfflineFirstEngineEnabled()) return;
+  startMaking(blank, activeWorkspaceId(), keep);
+  useCollaborationStore.getState().startSession({
+    ...signedIn,
+    documentId: blank.id,
+    isNew: true,
+    user: { ...PLACEHOLDER_USER },
+  });
+}
+
+/** Where to sync, and with what, if there's a sign-in to go by. */
+export function signedInRelay(): Pick<CollaborationConfig, 'serverUrl'> & { token: string } | null {
+  const { host, token, isTokenValid } = useConnectionStore.getState();
+  if (!host || !token || !isTokenValid()) return null;
+  return { serverUrl: host.url.startsWith('ws') ? host.url : restUrlToWsUrl(host.url), token };
 }
 
 /**

@@ -74,11 +74,9 @@ import { useHistoryStore } from '../store/historyStore';
 import {
   initializePersistence,
   usePersistenceStore,
-  isRelayDocId,
-  getLastOpenedDocId,
 } from '../store/persistenceStore';
-import { restoreCloudSession, notifyCloudSessionExpired } from '../api/restoreCloudSession';
-import { ensureSignInResumed } from '../api/resumeInterruptedSignIn';
+import type { Arrival } from '../api/authCallback';
+import { startSession } from '../api/startSession';
 import { initConnectionNotifications } from '../store/connectionStore';
 import { registerTokenRefresher } from '../api/tokenRefresh';
 import { createCloudTokenRefresher } from '../api/cloudTokenRefresher';
@@ -90,6 +88,7 @@ import { keepQueuedWorkApart } from '../services/queuedSaves';
 import { useConnectionStore } from '../store/connectionStore';
 import { windowControls } from '../platform/window';
 import { startDocumentTransfers } from '../services/documentTransfers';
+import { followOpenDocument, listStoredDocuments } from '../services/otherTabs';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
 import { isCollabContentDoc } from '../collaboration/collaborationStore';
@@ -125,7 +124,7 @@ function HintTriggers(): null {
   return null;
 }
 
-function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean } = {}) {
+function App({ arrival = null }: { /** How somebody came from the website, if they did. */ arrival?: Arrival | null } = {}) {
   const initializeDefault = usePageStore((state) => state.initializeDefault);
   const persistenceInitializedRef = useRef(false);
 
@@ -471,6 +470,9 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
   // service; no-ops when signed out.
   useEffect(() => registerRelayListAutoRefresh(), []);
 
+  // The open document can be open in another tab as well.
+  useEffect(() => followOpenDocument(), []);
+
   // Initialize persistence on mount
   useEffect(() => {
     if (persistenceInitializedRef.current) return;
@@ -526,6 +528,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     });
     syncManager.initialize().catch(console.error);
 
+    listStoredDocuments();
     startDocumentTransfers();
 
     // Rescue any pre-v2 team documents into the local document store
@@ -541,36 +544,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
       }
     })();
 
-    // Boot auto-sign-in (Lean): actually USE the saved relay token on restart.
-    // Run BEFORE opening the last doc so the token is live in the connection
-    // store first. For a relay-doc boot, JP-324 Slice 1 brings up the full WS
-    // session (and loads the list) when the doc reopens, so we only assert the
-    // token (proactiveList: false). For a local/no-doc boot we additionally load
-    // the live cloud list over REST (race-free — no WS/engine). Skipped on the
-    // web-OAuth callback load, which already signed in.
-    void (async () => {
-      if (!authCallbackConsumed) {
-        try {
-          const bootRelay = isRelayDocId(getLastOpenedDocId());
-          const result = await restoreCloudSession({ proactiveList: !bootRelay });
-          if (result.status === 'expired') notifyCloudSessionExpired();
-
-          // JP-455: a sign-in interrupted by this restart (an evicted PWA, a
-          // navigation) left a still-live grant. Pick the poll back up so the
-          // authorize page's "it will finish signing in automatically" promise
-          // holds. Non-blocking — no modal is opened, matching the existing
-          // rule that the user chooses when to re-pair; if it succeeds, a
-          // notice says so.
-          if (result.status !== 'restored') {
-            void ensureSignInResumed().catch((err) => {
-              console.error('[App] Resuming interrupted sign-in failed:', err);
-            });
-          }
-        } catch (err) {
-          console.error('[App] Boot cloud-session restore failed:', err);
-        }
-      }
-
+    void startSession(arrival, () => {
       // Check if we have any saved documents
       const documents = usePersistenceStore.getState().documents;
       const hasDocuments = Object.keys(documents).length > 0;
@@ -588,9 +562,9 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           useHistoryStore.getState().setActivePage(pageId);
         }
       }
-    })();
+    });
 
-  }, [initializeDefault, authCallbackConsumed]);
+  }, [initializeDefault, arrival]);
 
   return (
     <div

@@ -21,7 +21,7 @@ const h = vi.hoisted(() => {
     uploadIcon: vi.fn(async () => ({ success: true })),
     deleteIcon: vi.fn(async () => undefined),
   };
-  return { state, iconApi, deleteBlob: vi.fn(async (_id: string) => undefined) };
+  return { state, iconApi, deleteBlob: vi.fn(async (_id: string) => undefined), collect: vi.fn(async (_options: { only: Set<string> }) => ({ blobsDeleted: 1, bytesFreed: 1024, durationMs: 1 })) };
 });
 
 vi.mock('../../storage/BlobStorage', () => ({
@@ -37,6 +37,7 @@ vi.mock('../../storage/BlobGarbageCollector', () => ({
     async getOrphanedBlobs() {
       return [...h.state.orphans];
     }
+    collectGarbageIncremental = h.collect;
   },
 }));
 vi.mock('../../store/iconLibraryStore', () => ({
@@ -123,7 +124,7 @@ describe('StorageSettings (DSK-206)', () => {
     expect(native.alert).not.toHaveBeenCalled();
   });
 
-  it('Clean Up asks with the count and the total, then deletes what it counted', async () => {
+  it('Clean Up asks with the count and the total, then deletes those of what it counted that are still unused', async () => {
     const a = blob('a', 'a.png', 1024, 0);
     const b = blob('b', 'b.png', 2048, 0);
     h.state.blobs = [a, b];
@@ -141,11 +142,12 @@ describe('StorageSettings (DSK-206)', () => {
         danger: true,
       }),
     );
-    expect(h.deleteBlob).not.toHaveBeenCalled();
+    expect(h.collect).not.toHaveBeenCalled();
 
     fireEvent.click(cleanUp);
-    await waitFor(() => expect(h.deleteBlob).toHaveBeenCalledTimes(2));
-    expect(h.deleteBlob.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
+    await screen.findByText(`Freed ${formatFileSize(1024)} (1 image)`);
+    expect(h.collect.mock.calls).toEqual([[{ only: new Set(['a', 'b']) }]]);
+    expect(h.deleteBlob).not.toHaveBeenCalled();
     expect(screen.queryByRole('heading', { name: 'Confirm Cleanup' })).toBeNull();
     expect(native.confirm).not.toHaveBeenCalled();
   });

@@ -9,7 +9,10 @@ import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { DOMParser as PMDOMParser, Slice } from '@tiptap/pm/model';
 import { sharedProseExtensions, sharedProseEditorProps } from '../../ui/TiptapEditor';
+import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useRichTextPagesStore } from '../../store/richTextPagesStore';
+import { useTransferStore } from '../../store/transferStore';
 import { handleProseImageDrop, handleProsePaste } from './prosePaste';
 
 const uploads: File[] = [];
@@ -125,6 +128,23 @@ describe('pasting into prose (DSK-208)', () => {
     expect(editor.view.dom.querySelector('.prose-paste-placeholder')).toBeNull();
   });
 
+  it('isn’t pasted into another page that’s shown by then, and says so', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
+    const pasted = [
+      { clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }], files: [file] } },
+      { clipboardData: { getData: (type: string) => (type === 'text/html' ? `<p>Notes</p><img src="${PNG}">` : ''), items: [], files: [] } },
+    ];
+    for (const event of pasted) {
+      useNotificationStore.setState({ notifications: [] });
+      const { createPage, setActivePage } = useRichTextPagesStore.getState();
+      const slice = event === pasted[1] ? parseSlice(`<p>Notes</p><img src="${PNG}">`) : Slice.empty;
+      expect(handleProsePaste(editor.view, event as unknown as ClipboardEvent, slice)).toBe(true);
+      setActivePage(createPage());
+      await vi.waitFor(() => expect(toasts()).toEqual(['What you pasted wasn’t added: you had gone on to another page or document by then.']));
+      expect([images(), editor.getText(), editor.view.dom.querySelector('.prose-paste-placeholder')]).toEqual([[], '', null]);
+    }
+  });
+
   it('uses the clipboard’s file for "Copy image", not the website’s copy', async () => {
     const file = new File([new Uint8Array([1])], 'copied.png', { type: 'image/png' });
     const fetchMock = vi.mocked(globalThis.fetch);
@@ -165,5 +185,24 @@ describe('pasting into prose (DSK-208)', () => {
     expect(uploads).toHaveLength(0);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
     expect(editor.getHTML()).toContain('<strong>words</strong>');
+  });
+
+  it('isn’t pasted into a document that has begun to move by then, where it would be lost, and says so', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
+    const html = `<p>Notes</p><img src="${PNG}">`;
+    const pasted: Array<[object, Slice]> = [
+      [{ getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }], files: [file] }, Slice.empty],
+      [{ getData: (type: string) => (type === 'text/html' ? html : ''), items: [], files: [] }, parseSlice(html)],
+    ];
+    useDocumentRegistry.setState({ activeDocumentId: 'plan' });
+    for (const [clipboardData, slice] of pasted) {
+      useNotificationStore.setState({ notifications: [] });
+      expect(handleProsePaste(editor.view, { clipboardData } as unknown as ClipboardEvent, slice)).toBe(true);
+      useTransferStore.getState().begin('plan', 'to-relay');
+      await vi.waitFor(() => expect(toasts()).toEqual(['This document is moving to the workspace, so nothing can be added to it.']));
+      expect([images(), editor.getText(), editor.view.dom.querySelector('.prose-paste-placeholder')]).toEqual([[], '', null]);
+      useTransferStore.getState().reset();
+    }
+    useDocumentRegistry.setState({ activeDocumentId: null });
   });
 });

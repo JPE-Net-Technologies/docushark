@@ -43,6 +43,7 @@ import {
   permanentlyDeleteFromTrash,
   emptyTrash,
   cleanupExpiredTrash,
+  type MoveToTrashOptions,
   type TrashItem,
   type TrashOrigin,
 } from '../storage/TrashStorage';
@@ -113,7 +114,7 @@ interface TrashActions {
 
   /** Soft-delete a personal document into the trash (category 2). */
   /** False when the Trash had no room to keep it. */
-  trashLocal: (doc: DiagramDocument) => boolean;
+  trashLocal: (doc: DiagramDocument, options?: Pick<MoveToTrashOptions, 'behind' | 'pending'>) => boolean;
 
   /**
    * Strand a relay document into the trash (category 3): it was hard-deleted on
@@ -171,8 +172,9 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
 
   refresh: () => set({ items: getTrashItems() }),
 
-  trashLocal: (doc) => {
+  trashLocal: (doc, options) => {
     const kept = moveToTrash(doc, getDocumentMetadata(doc), undefined, {
+      ...options,
       kind: 'local',
       blobReferences: collectBlobReferences(doc),
     });
@@ -223,8 +225,10 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
     // access was revoked, DSK-13). Under the old id it would collide with that
     // document as soon as it's moved back to a workspace, so it comes back as a
     // personal copy with a new id (JP-183's restore-as-a-new-id). The user's own
-    // trashed documents keep theirs.
-    const doc = kind === 'stranded' ? asPersonalCopy(result.document) : result.document;
+    // trashed documents keep theirs, unless a backup has brought the document
+    // back meanwhile: the two then stand side by side.
+    const copy = kind === 'stranded' || loadDocumentFromStorage(id) !== null;
+    const doc = copy ? asPersonalCopy(result.document) : result.document;
     try {
       usePersistenceStore.getState().adoptDocument(doc);
     } catch (error) {

@@ -13,7 +13,7 @@
  */
 
 import { create } from 'zustand';
-import type { DocumentMetadata, DiagramDocument } from '../types/Document';
+import { getDocumentMetadata, type DocumentMetadata, type DiagramDocument } from '../types/Document';
 import type { DocEvent } from '../collaboration/protocol';
 import { webClient } from '../api/webClient';
 import { useDocumentRegistry } from './documentRegistry';
@@ -31,10 +31,12 @@ import {
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { AssetUploadError } from '../services/transferErrors';
 import { activeWorkspaceId } from './activeWorkspace';
+import { isBeingMade } from './beingMade';
 import { belongsToAnotherWorkspace, tokenWorkspaceId } from './documentWorkspace';
 import { registerBlobDownloader } from '../storage/blobResolver';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
+import { finishMakingAll } from '../collaboration/finishMaking';
 import { flushAutoSaveNow } from './autoSaveGuard';
 import {
   createDocumentFromPageStore,
@@ -48,8 +50,8 @@ import { usePendingSyncPages } from './pendingSyncPages';
 import { serializeDocForRest } from './serializeDocForRest';
 import { useNotificationStore } from './notificationStore';
 import { useTrashStore } from './trashStore';
-import { getTrashItem, type TrashOrigin } from '../storage/TrashStorage';
-import type { BlobSyncProgress, BlobSyncResult } from '../collaboration/BlobSyncService';
+import { getTrashItem, getTrashItems, type TrashOrigin } from '../storage/TrashStorage';
+import type { BlobSyncProgress, BlobSyncResult, BlobUploadOptions } from '../collaboration/BlobSyncService';
 import { RelayError } from '../api/relayClient';
 import type {
   RecoveryListing,
@@ -64,6 +66,7 @@ import { forgetKeptFiles } from './keptFiles';
 import { sawCopy, sawWorkspaceCopy } from './notesElsewhere';
 import { forgetRefusedSaves, hasRefusedSaveMark, holdsRefusedSave } from './refusedSaves';
 import { handedOver } from './handedOver';
+import { collectionsAsked, collectionsNotRead } from './workspaceCollections';
 
 /**
  * The editor's mirror of the relay's document authorization (JP-458).
@@ -617,6 +620,17 @@ async function forgetDeniedDocument(docId: string): Promise<void> {
 const MAX_DELETION_PROBES = 10;
 
 /**
+ * What the workspace says of the open document, or of a new one, can have its name
+ * from before the latest one got there: a new document is listed before it has any.
+ */
+function asNamedHere(listed: DocumentMetadata): DocumentMetadata {
+  const { currentDocumentId, currentDocumentName, documents } = usePersistenceStore.getState();
+  const isFollowed = listed.id === currentDocumentId && isCollabContentDoc(listed.id) && useCollaborationStore.getState().isAdopted;
+  const name = isFollowed ? currentDocumentName : isBeingMade(listed.id) ? documents[listed.id]?.name : undefined;
+  return name === undefined ? listed : { ...listed, name };
+}
+
+/**
  * Documents deleted while this window wasn't listening (DSK-269). A listing
  * adds and updates library entries, and only a Deleted event removes one, so a
  * document deleted while this window was away stayed listed. This asks the
@@ -700,6 +714,7 @@ export interface DocumentProvider {
   uploadBlobs?(
     hashes: string[],
     onProgress?: (progress: BlobSyncProgress) => void,
+    options?: BlobUploadOptions,
   ): Promise<BlobSyncResult>;
   /** Download referenced blobs missing locally after a doc load. */
   downloadBlobs?(hashes: string[]): Promise<BlobSyncResult>;
@@ -914,6 +929,24 @@ registerBlobDownloader(async (hash) => {
   return result.success > 0;
 });
 
+/** Whether this is the id of a personal document here. One that's on its way to the workspace is stored as that's. */
+function isPersonalHere(id: string): boolean {
+  return useDocumentRegistry.getState().isLocalDocument(id) && loadDocumentFromStorage(id)?.isRelayDocument !== true;
+}
+
+/**
+ * The workspace has a document with the id of a personal one here, as after a move
+ * there whose answer got lost. The list takes one of them, which would be the
+ * workspace's: the personal one, with what was done in it since, would be in none.
+ * So that goes on under an id of its own.
+ */
+function keepPersonalOne(id: string): void {
+  if (!isPersonalHere(id)) return;
+  const name = useDocumentRegistry.getState().getRecord(id)!.name;
+  if (!usePersistenceStore.getState().goOnUnderAnotherId(id)) return;
+  useNotificationStore.getState().info(`“${name}” is in the workspace too. The personal one stays on this device, as a document of its own.`);
+}
+
 /** The workspaces whose copies were caught up, or tried, since the app started (DSK-318). */
 const catchUpTried = new Set<string>();
 
@@ -942,15 +975,18 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // The provider this listing started with: a sign-out can swap it mid-way.
       const provider = docProvider;
       const workspaceId = activeWorkspaceId();
+      // Its collections are read with its documents.
+      const read = collectionsAsked(workspaceId);
       if (!provider) {
         set({ error: 'Not connected to host' });
+        collectionsNotRead(read);
         return false;
       }
 
       set({ isLoadingList: true, error: null });
 
       try {
-        const documents = await provider.listDocuments();
+        const documents = (await provider.listDocuments()).map(asNamedHere);
         // Signed out, or switched, meanwhile: these would be registered as the
         // new workspace's (DSK-320), which has a listing of its own.
         if (!docProvider || activeWorkspaceId() !== workspaceId) return false;
@@ -978,6 +1014,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Register each document with its calculated effective permission
         for (const doc of documents) {
           const permission = getEffectivePermission(doc, userId, userRole);
+          if (permission !== 'none') keepPersonalOne(doc.id);
           registry.registerRemote(doc, relayId, permission, 'synced');
         }
 
@@ -989,6 +1026,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           new Set(documents.map((doc) => doc.id)),
           relayId,
         ).catch((err) => console.warn('[relayDocumentStore] deleted-document check failed:', err));
+
+        void finishMakingAll();
 
         // JP-459: the rows we just registered carry account ids where a person's
         // name belongs, so warm the workspace directory that resolves them.
@@ -1004,8 +1043,11 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // membership into the client store. Lazy import breaks the module cycle
         // (collectionSync imports this store); best-effort — never fails the list.
         void import('./collectionSync')
-          .then((m) => m.reconcileFromRelay(documents))
-          .catch((err) => console.warn('[relayDocumentStore] collection reconcile failed:', err));
+          .then((m) => m.reconcileFromRelay(documents, read))
+          .catch((err) => {
+            console.warn('[relayDocumentStore] collection reconcile failed:', err);
+            collectionsNotRead(read);
+          });
 
         // JP-301: hydrate this workspace's style profiles once per connection.
         // Deliberately NOT a per-fetch reconcile like collections above — the
@@ -1018,11 +1060,15 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       } catch (e) {
         const error = e instanceof Error ? e.message : 'Failed to fetch documents';
         set({ error, isLoadingList: false });
+        collectionsNotRead(read);
         throw e;
       }
     },
 
     loadRelayDocument: async (docId, opts) => {
+      // The workspace doesn't have everything yet that this device's copy of a new one has.
+      const ours = isBeingMade(docId) ? loadDocumentFromStorage(docId) : null;
+      if (ours) return ours;
       const registry = useDocumentRegistry.getState();
       const workspaceId = activeWorkspaceId();
 
@@ -1238,7 +1284,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
             const uploadStatus = useUploadStatusStore.getState();
             let uploadResult: BlobSyncResult;
             try {
-              uploadResult = await docProvider.uploadBlobs(blobHashes, uploadStatus.report);
+              uploadResult = await docProvider.uploadBlobs(blobHashes, uploadStatus.report, { allOrNone: true });
             } finally {
               uploadStatus.clear();
             }
@@ -1279,6 +1325,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // The upload above can take minutes, and a personal document on its way
         // to a workspace belongs to none yet.
         if (tokenWorkspaceId() !== workspaceId) throw new Error('The workspace was switched during the save');
+        const to = { relay: useConnectionStore.getState().host?.address ?? 'unknown', workspace: activeWorkspaceId() };
         sawCopy(doc);
         const saveResult = await docProvider.saveDocument(
           serializeDocForRest(docToSave, opts?.textFollows),
@@ -1308,9 +1355,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         registry.setSyncState(doc.id, 'synced');
 
         // Update persistent offline cache
-        const connection = useConnectionStore.getState();
-        const relayId = connection.host?.address ?? 'unknown';
-        await RelayDocumentCache.put(updatedDoc, relayId, activeWorkspaceId());
+        await RelayDocumentCache.put(updatedDoc, to.relay, to.workspace);
 
         // Return result with proper optional property handling
         const result: { newVersion?: number } = {};
@@ -1361,6 +1406,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (!docProvider) {
         throw new Error('Not connected to host');
       }
+      // The workspace that's signed in to doesn't have it, which isn't to say it's gone.
+      if (belongsToAnotherWorkspace(docId)) throw new Error('This document belongs to another workspace');
 
       // JP-470: darken the public link with the document. Row first (mirrors
       // unpublish — the URL must die even if the rest fails), swallowed on
@@ -1491,10 +1538,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // caller says so. Deleting first lost the only copy when Trash then
         // refused it (DSK-315). The move stays pending until the delete: no older
         // item leaves Trash to make room, and the document keeps its collection.
-        const hadTrashEntry = getTrashItem(docId) !== undefined;
+        const inTrash = getTrashItems().length;
         if (copy && !strandCopy(copy, origin, { pending: true })) {
           throw new NoRoomInTrashError(copy.name);
         }
+        // An older copy of it there stays beside this one, or this one replaces it.
+        const replacedOlder = getTrashItems().length === inTrash;
         // Which entry is this move's: a strand meanwhile replaces it.
         const ours = copy ? getTrashItem(docId)?.deletedAt : undefined;
 
@@ -1514,7 +1563,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
               // Deleted elsewhere meanwhile: gone either way, so the copy stays
               // in Trash, as a strand would keep it.
               void useTrashStore.getState().settle(docId);
-            } else if (ownEntry && !hadTrashEntry) {
+            } else if (ownEntry && !replacedOlder) {
               // Not deleted: the document stays, so its copy leaves Trash again.
               void useTrashStore.getState().purge(docId);
             } else if (ownEntry) {
@@ -1624,6 +1673,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         return;
       }
 
+      // It can be what a move did that has been taken back since. If the workspace
+      // still has the document, the next list says so.
+      if (isPersonalHere(event.docId)) return;
+
       set((state) => {
         const relayDocuments = { ...state.relayDocuments };
         const documentCache = { ...state.documentCache };
@@ -1632,11 +1685,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           case 'created':
           case 'updated':
             if (event.metadata) {
-              relayDocuments[event.docId] = event.metadata;
+              const metadata = asNamedHere(event.metadata);
+              relayDocuments[event.docId] = metadata;
               // Calculate proper permission for this user
-              const permission = getEffectivePermission(event.metadata, userId, userRole);
+              const permission = getEffectivePermission(metadata, userId, userRole);
               // Update registry
-              registry.registerRemote(event.metadata, relayId, permission, 'synced');
+              registry.registerRemote(metadata, relayId, permission, 'synced');
             }
             // Invalidate cache on update (will be refetched when needed)
             if (event.eventType === 'updated') {
@@ -1666,6 +1720,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       const selfInitiated =
         deletedByUserId != null && userId != null && deletedByUserId === userId;
       const isOpen = persistence.currentDocumentId === docId;
+      // Reading the offline cache takes a moment, and another document can be open by then.
+      const isStillOpen = () => usePersistenceStore.getState().currentDocumentId === docId;
 
       // Clear the in-memory relay maps for this doc (the registry + offline
       // cache are handled per-branch below).
@@ -1719,9 +1775,15 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // We deleted it on purpose — nothing to preserve, just drop bookkeeping.
       if (selfInitiated) {
         leave();
-        registry.removeDocument(docId);
         void RelayDocumentCache.remove(activeWorkspaceId(), docId);
         sync.discardPending(docId);
+        // A personal document stays, and stays open. The workspace had it for a
+        // moment, when a move there was taken back.
+        if (stored && !stored.isRelayDocument) {
+          registry.registerLocal(getDocumentMetadata(stored));
+          return;
+        }
+        registry.removeDocument(docId);
         // Without saving it on the way out: a save would write the deleted
         // document back as a local one (DSK-292).
         if (isOpen) persistence.newDocument(undefined, { discardOpen: true });
@@ -1757,7 +1819,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           );
         // Leave the now-trashed doc — the editor resets to a blank document (the
         // copy is recoverable from Trash) — without saving it again (DSK-292).
-        if (isOpen) persistence.newDocument(undefined, { discardOpen: true });
+        if (isStillOpen()) persistence.newDocument(undefined, { discardOpen: true });
       };
 
       // Trash has no room for the copy (DSK-315). The open document becomes a
@@ -1765,7 +1827,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // screen. Any other stays listed and stored as it is, with its saves; the
       // next listing finds it gone and tries Trash again.
       const keepWithoutTrash = (doc: DiagramDocument): void => {
-        if (isOpen) {
+        if (isStillOpen()) {
           try {
             persistence.demoteCurrentDocumentToLocal();
             // It returns quietly when there's no stored copy to turn personal.
@@ -1808,7 +1870,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           // snapshot to preserve in Trash. If it's the open doc, demote the loaded
           // copy to a local document so the user keeps their work; otherwise just
           // drop the stale bookkeeping.
-          if (isOpen) {
+          if (isStillOpen()) {
             persistence.demoteCurrentDocumentToLocal();
             // The local document holds what its queued saves carried.
             sync.discardPending(docId);
@@ -1937,6 +1999,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // Get document list to check versions
       const relayDocs = get().relayDocuments;
       let refreshed = 0;
+      let asked = 0;
       let stranded = 0;
 
       // A copy's sync data is refreshed with it: opened offline, the document
@@ -1978,6 +2041,15 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
             );
             continue;
           }
+          // The list can be from just before it was made or shared, and a relay
+          // that has only started lists nothing at first (JP-395). So only what
+          // the workspace says of the document itself counts.
+          if (++asked > MAX_DELETION_PROBES) continue;
+          const isGone = await docProvider.getDocument(docId).then(
+            () => false,
+            (e: unknown) => e instanceof RelayError && [403, 404, 410].includes(e.status),
+          );
+          if (!isGone || isCollabContentDoc(docId) || activeWorkspaceId() !== workspaceId) continue;
           // The relay lists it no longer, but we hold a cached copy — it was
           // deleted (or access revoked) while we were away. Don't silently drop
           // it: route through the same reaction as a live Deleted event (JP-175)

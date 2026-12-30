@@ -15,9 +15,6 @@
  * the editor when adding a page).
  */
 
-import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
-import type { JSONContent } from '@tiptap/core';
-
 import {
   webClient,
   type ExternalResource,
@@ -25,7 +22,7 @@ import {
   type ImportWarningInfo,
   type MirrorSourceRef,
 } from '../api/webClient';
-import { getProseSchema } from '../collaboration/proseSchema';
+import { proseJsonFromHtml } from '../collaboration/proseSchema';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import type { YjsDocument } from '../collaboration/YjsDocument';
 import { workspaceFullLately } from '../store/connectionStore';
@@ -134,14 +131,6 @@ function defaultFetch(provider: string, externalId: string): Promise<FetchedMirr
   return webClient.fetchIntegrationResource(provider, externalId);
 }
 
-/** Parse control-plane prose HTML with the registered editor schema (lenient —
- *  fits-to-schema, never throws on content; throws only if no editor loaded). */
-function proseJsonFromHtml(html: string): JSONContent {
-  const schema = getProseSchema();
-  const dom = new window.DOMParser().parseFromString(html, 'text/html');
-  return PMDOMParser.fromSchema(schema).parse(dom.body).toJSON() as JSONContent;
-}
-
 function mirrorMetaFrom(
   sourceRef: MirrorSourceRef,
   syncedAt: number,
@@ -219,12 +208,19 @@ const BIND_POLL_MS = 100;
  * replaced by the relay's page list a moment later, and the rename by its name
  * (both seen on the local stack).
  */
-function untilMirrorTarget(timeoutMs: number): Promise<void> {
-  if (canAddMirrorPage()) return Promise.resolve();
+function untilMirrorTarget(docId: string, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const timer = setInterval(() => {
-      if (canAddMirrorPage()) {
+    const look = (): void => {
+      if (usePersistenceStore.getState().currentDocumentId !== docId) {
+        clearInterval(timer);
+        reject(
+          new MirrorPageError(
+            'doc_changed',
+            'Another document was opened before the page was in its new one, so the page was not imported. Import it again.',
+          ),
+        );
+      } else if (canAddMirrorPage()) {
         clearInterval(timer);
         resolve();
       } else if (Date.now() - started >= timeoutMs) {
@@ -236,7 +232,9 @@ function untilMirrorTarget(timeoutMs: number): Promise<void> {
           ),
         );
       }
-    }, BIND_POLL_MS);
+    };
+    const timer = setInterval(look, BIND_POLL_MS);
+    look();
   });
 }
 
@@ -282,7 +280,7 @@ export async function importAsNewDocument(
       `Couldn't create a document in your workspace (${created.error}), so the page was not imported.`,
     );
   }
-  await untilMirrorTarget(deps.bindTimeoutMs ?? BIND_TIMEOUT_MS);
+  await untilMirrorTarget(created.docId, deps.bindTimeoutMs ?? BIND_TIMEOUT_MS);
   // The page(s) a new document starts with, read once its session has adopted.
   const starterIds = [...useRichTextPagesStore.getState().pageOrder];
   const result = await addMirrorPage(provider, externalId, { fetchResource: async () => fetched }, { index: 0 });

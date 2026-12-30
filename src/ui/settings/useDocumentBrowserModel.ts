@@ -12,7 +12,7 @@
  */
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
-import { maybeInWorkspaceText, notMovedText, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
+import { maybeInWorkspaceText, notMovedText, transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
 import { activeDocReadOnlyReason, readOnlyNotice, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
@@ -31,7 +31,6 @@ import {
 import {
   useRelayDocumentStore,
   useIsCloudSignedIn,
-  isCloudSignedIn,
   getDocProvider,
   NoRoomInTrashError,
 } from '../../store/relayDocumentStore';
@@ -49,17 +48,31 @@ import {
   useUIPreferencesStore,
   type DocumentBrowserSort,
 } from '../../store/uiPreferencesStore';
-import { useCollectionStore, type Collection, type CollectionScope } from '../../store/collectionStore';
-import { syncedActions, assignDocumentsScoped, docScopeOf } from '../../store/collectionSync';
+import {
+  MAX_COLLECTION_NAME_LENGTH,
+  isWorkspaceCollection,
+  useCollectionStore,
+  type Collection,
+  type CollectionScope,
+} from '../../store/collectionStore';
+import {
+  assignDocumentsScoped,
+  docScopeOf,
+  mayMoveDocument,
+  reachesWorkspace,
+  syncedActions,
+} from '../../store/collectionSync';
+import { areCollectionsAsked, useCollectionsHere, type CollectionsStatus } from '../../store/workspaceCollections';
 import { exportAndDownloadDocumentArchive, importDocumentArchive } from '../../storage/DocumentArchiveService';
 import { flushPendingPageDeletes } from '../../store/pendingPageDeleteStore';
 import { getTransferService, type TransferState } from '../../services/DocumentTransferService';
-import { useTransferStore, isTransferRunning } from '../../store/transferStore';
+import { useTransferStore, isMoveUnderWay, whereMoving } from '../../store/transferStore';
 import { purgeLocalDocRoom } from '../../collaboration';
 import { getDocumentMetadata } from '../../types/Document';
 import { tagsMatch } from '../../types/DocumentTags';
 import { isSyncedDocument, type DocumentRecord } from '../../types/DocumentRegistry';
-import { confirmDialog, promptDialog } from '../confirm/confirmStore';
+import { useActiveWorkspaceName } from '../cloud/useSavedWorkspace';
+import { confirmDialog, promptDialog, type PromptOptions } from '../confirm/confirmStore';
 import { openDocumentById } from '../../services/openDocument';
 import { peopleWith } from '../home/PeopleStack';
 import { UNKNOWN_PERSON } from '../../store/workspaceDirectoryStore';
@@ -78,6 +91,15 @@ export function isSharedWithMe(record: DocumentRecord, userId: string | undefine
   return !!record.ownerId && record.ownerId !== userId;
 }
 
+/** What a new collection is asked for with, from the sidebar, a card or a selection. */
+const NEW_COLLECTION: PromptOptions = {
+  title: 'New collection',
+  label: 'Collection name',
+  placeholder: 'e.g. Q3 Planning',
+  maxLength: MAX_COLLECTION_NAME_LENGTH,
+  confirmLabel: 'Create',
+};
+
 /** Section key for documents that belong to no collection. */
 export const UNASSIGNED_KEY = '__unassigned__';
 
@@ -92,8 +114,8 @@ export const UNASSIGNED_KEY = '__unassigned__';
  * anyway: there's no drag-and-drop for it to be a drop target of, and the rail
  * already lists every collection with its count.
  *
- * Order follows `collections` (the user's own order in the rail) rather than
- * the order documents happen to appear in, with unassigned always last.
+ * Order follows `collections` (as in the rail) rather than the order documents
+ * happen to appear in, with unassigned always last.
  */
 export function buildGroupedSections(
   documentList: DocumentRecord[],
@@ -210,8 +232,24 @@ export interface DocumentBrowserModel {
   groupedSections: GroupedSection[] | null;
   documentCounts: { total: number; local: number; relay: number; cached: number; shared: number };
   // Collections
+  /**
+   * The collections there are to choose from: the workspace's in their order,
+   * then this device's in theirs. None of the workspace's until it's known that
+   * they're this workspace's.
+   */
   collections: Collection[];
-  collectionsMap: Record<string, Collection>;
+  /** Whether the workspace's are known, on their way, or couldn't be read. */
+  collectionsStatus: CollectionsStatus;
+  /** Read them again. */
+  handleRetryCollections: () => void;
+  /** How many of the listed documents each has. */
+  collectionCounts: Record<string, number>;
+  /** What the workspace is called, or null while that isn't known. */
+  workspaceName: string | null;
+  /** Signed in, with a way to the workspace. */
+  canReachWorkspace: boolean;
+  /** The workspace would take a change to its collections from them. */
+  mayChangeWorkspaceCollections: boolean;
   assignments: Record<string, string>;
   accentByDoc: Map<string, { name: string; color?: string }>;
   // Tags (JP-388)
@@ -228,6 +266,8 @@ export interface DocumentBrowserModel {
   /** Nav-rail single-collection filter (null = no collection filter). */
   collectionFilter: string | null;
   setCollectionFilter: (id: string | null) => void;
+  /** The collection it's on. */
+  chosenCollection: Collection | null;
   view: ReturnType<typeof useUIPreferencesStore.getState>['documentBrowserView'];
   sort: DocumentBrowserSort;
   groupBy: ReturnType<typeof useUIPreferencesStore.getState>['documentBrowserGroupBy'];
@@ -239,12 +279,12 @@ export interface DocumentBrowserModel {
   // Selection
   selectedIds: Set<string>;
   hasSelection: boolean;
+  /** Those of the selection that they can put in a collection, or take out of one. */
+  selectedToMove: DocumentRecord[];
   handleSelectToggle: (id: string, mods: { shift: boolean; meta: boolean }) => void;
   /** Select every document currently visible in the filtered list. */
   handleSelectAll: () => void;
   clearSelection: () => void;
-  activeCollectionMenu: string | null;
-  setActiveCollectionMenu: (v: string | null) => void;
   // Dialog state
   pdfExportOpen: boolean;
   setPdfExportOpen: (v: boolean) => void;
@@ -288,7 +328,7 @@ export interface DocumentBrowserModel {
   handleRefresh: () => void;
   handleImport: () => void;
   handleExport: () => void;
-  handleOpen: (docId: string) => Promise<void>;
+  handleOpen: (docId: string) => Promise<boolean>;
   handleDelete: (docId: string) => Promise<void>;
   handlePermanentDelete: (docId: string) => Promise<void>;
   handleRename: (docId: string, newName: string) => void;
@@ -301,9 +341,11 @@ export interface DocumentBrowserModel {
   handleBulkDelete: () => Promise<void>;
   handleBulkExport: () => Promise<void>;
   // Collection management
-  handleCreateCollection: () => void;
+  /** Ask for a new collection and make it. Answers its id, or null for none. */
+  handleCreateCollection: () => Promise<string | null>;
   handleRenameCollection: (collection: Collection) => void;
-  handleDeleteCollection: (collection: Collection) => void;
+  /** Whether it was deleted: it asks first. */
+  handleDeleteCollection: (collection: Collection) => Promise<boolean>;
   handleRecolor: (collection: Collection, color: string | undefined) => void;
   handleAssignToCollection: (docId: string, collectionId: string | null) => void;
   handleAssignNewCollectionFor: (docId: string) => void;
@@ -372,33 +414,62 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const setGroupBy = useUIPreferencesStore((s) => s.setDocumentBrowserGroupBy);
   const toggleCollapsed = useUIPreferencesStore((s) => s.toggleDocumentBrowserGroupCollapsed);
 
+  // What's listed and counted is this workspace's. Switching to one without
+  // documents changes no entry, so it's watched too (DSK-320).
+  const workspaceId = useConnectionStore(activeWorkspaceId);
+
   // Collection store
-  const collectionsMap = useCollectionStore((s) => s.collections);
+  const storedCollections = useCollectionStore((s) => s.collections);
+  const storedOf = useCollectionStore((s) => s.workspaceId);
+  // Another tab's sign-in can take this one to another workspace while the last
+  // one's collections are still here (`ensureCollabSession`). They're none of this one's.
+  const isAnothers = storedOf !== null && storedOf !== workspaceId;
+  const collectionsMap = useMemo(
+    () =>
+      isAnothers
+        ? Object.fromEntries(Object.entries(storedCollections).filter(([, c]) => !isWorkspaceCollection(c)))
+        : storedCollections,
+    [storedCollections, isAnothers],
+  );
   const assignments = useCollectionStore((s) => s.assignments);
   // Mutations route through `syncedActions` (collectionSync) so each change
   // writes through to the relay for relay-hosted docs (JP-159). The store stays
   // network-free; `syncedActions` is a stable module import (no dep needed).
 
-  const collections = useMemo<Collection[]>(
-    () => Object.values(collectionsMap).sort((a, b) => a.order - b.order),
+  const collectionsStatus = useCollectionsHere();
+  const workspaceName = useActiveWorkspaceName();
+
+  // The workspace's, then this device's. Each has an order of its own, so the
+  // numbers of the two say nothing of each other.
+  const allCollections = useMemo<Collection[]>(
+    () =>
+      Object.values(collectionsMap).sort(
+        (a, b) => Number(isWorkspaceCollection(b)) - Number(isWorkspaceCollection(a)) || a.order - b.order,
+      ),
     [collectionsMap]
+  );
+  const collections = useMemo(
+    () => (collectionsStatus === 'known' ? allCollections : allCollections.filter((c) => !isWorkspaceCollection(c))),
+    [allCollections, collectionsStatus],
   );
 
   // Local state
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [collectionFilter, setCollectionFilter] = useState<string | null>(null);
+  const [collectionChosen, setCollectionFilter] = useState<string | null>(null);
+  // One that goes away stops filtering the list with the same render, and for
+  // good: it doesn't take the list back if it comes back.
+  const chosenCollection = (collectionChosen !== null && collectionsMap[collectionChosen]) || null;
+  const collectionFilter = chosenCollection?.id ?? null;
+  useEffect(() => {
+    if (collectionChosen !== collectionFilter) setCollectionFilter(null);
+  }, [collectionChosen, collectionFilter]);
   const [pdfExportOpen, setPdfExportOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
-  const [activeCollectionMenu, setActiveCollectionMenu] = useState<string | null>(null);
   // Offline-cache surfacing (JP-281): passive per-doc status + in-flight prefetch progress.
   const [offlineStatuses, setOfflineStatuses] = useState<Map<string, OfflineStatus>>(new Map());
   const [offlineProgress, setOfflineProgress] = useState<Map<string, OfflineProgress>>(new Map());
-
-  // What's listed and counted is this workspace's. Switching to one without
-  // documents changes no entry, so it's watched too (DSK-320).
-  const workspaceId = useConnectionStore(activeWorkspaceId);
 
   // The workspace's views (Cloud, Shared with me, Offline) and sharing follow a
   // usable session, not the live socket. The socket is connected only while a
@@ -520,10 +591,21 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const groupedSections = useMemo<GroupedSection[] | null>(
     () =>
       groupBy === 'collection'
-        ? buildGroupedSections(documentList, assignments, collectionsMap, collections)
+        ? buildGroupedSections(documentList, assignments, collectionsMap, allCollections)
         : null,
-    [groupBy, documentList, assignments, collectionsMap, collections],
+    [groupBy, documentList, assignments, collectionsMap, allCollections],
   );
+
+  // Counted over what the list shows, which leaves out what's in the
+  // assignments of other workspaces' documents and of ones that are gone.
+  const collectionCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const { id } of getFilteredDocuments()) {
+      const collectionId = assignments[id];
+      if (collectionId) counts[collectionId] = (counts[collectionId] ?? 0) + 1;
+    }
+    return counts;
+  }, [entries, workspaceId, getFilteredDocuments, assignments]);
 
   // Count documents by type. JP-370: relay-backed docs (remote/cached) are
   // scoped to the ACTIVE workspace — same as the list (getFilteredDocuments) —
@@ -565,6 +647,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const viewsOnly = !mayAddToWorkspace(currentUser?.role);
   const workspaceFull = useWorkspaceFullLately();
   const canCreateInWorkspace = signedIn && relaySessionUsable && !viewsOnly && !workspaceFull;
+  // Read again with each render: a session that ends clears `signedIn` too.
+  // Collections need no live connection, so a full workspace takes them all the same.
+  const canReachWorkspace = relaySessionUsable && reachesWorkspace();
+  const mayChangeWorkspaceCollections = canReachWorkspace && !viewsOnly;
   const newDocumentTarget: 'workspace' | 'local' =
     canCreateInWorkspace && filterMode !== 'local' ? 'workspace' : 'local';
 
@@ -575,7 +661,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         useNotificationStore
           .getState()
           .warning(
-            `Couldn't create the document in your workspace (${result.error}). It's open as a local document; you can move it to your workspace later.`,
+            `Couldn't create the document in your workspace (${result.error}). It's a local document instead; you can move it to your workspace later.`,
           );
       });
     });
@@ -619,8 +705,18 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     useDocumentRegistry
       .getState()
       .reconcileLocalDocuments(usePersistenceStore.getState().getDocumentList());
-    if (signedIn || isHost) fetchDocumentList();
+    // A failure is in the list's own `error`.
+    if (signedIn || isHost) void fetchDocumentList().catch(() => undefined);
   }, [fetchDocumentList, signedIn, isHost]);
+
+  /** The workspace's collections are read with its documents. */
+  const handleRetryCollections = useCallback(
+    () => void fetchDocumentList().catch(() => undefined),
+    [fetchDocumentList],
+  );
+  useEffect(() => {
+    if (collectionsStatus === 'loading' && canReachWorkspace && !areCollectionsAsked()) handleRetryCollections();
+  }, [collectionsStatus, canReachWorkspace, handleRetryCollections]);
 
   // Delegates: the palette's quick-open needs the same behaviour and cannot
   // call a hook, so the implementation moved to services/openDocument and this
@@ -646,6 +742,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     async (docId: string): Promise<DeleteRefusal | null> => {
       const entry = entries[docId];
       if (!entry) return 'failed';
+      if (whereMoving(docId) !== null) return 'moving';
       const record = entry.record;
       if (isSyncedDocument(record)) {
         try {
@@ -732,6 +829,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       const entry = entries[docId];
       if (!entry) return;
       const record = entry.record;
+      if (whereMoving(docId) !== null) {
+        reportRefusal(record.name, 'moving');
+        return;
+      }
       if (isSyncedDocument(record)) {
         const blocked = workspaceDeleteBlocked();
         if (blocked) {
@@ -872,7 +973,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         useNotificationStore.getState().warning("Your workspace is full right now. Move the document when there's room.");
         return;
       }
-      if (isTransferRunning(useTransferStore.getState().phase)) {
+      if (isMoveUnderWay()) {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().warning('A document transfer is already in progress.');
         return;
@@ -884,117 +985,134 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         return;
       }
 
-      // Persist any unsaved edits before snapshotting for transfer.
+      // Persist any unsaved edits before snapshotting for transfer. A page
+      // deleted moments ago waits out its Undo; delete it before the copy (DSK-260).
       if (docId === currentDocumentId) {
-        saveDocument();
+        flushPendingPageDeletes();
+        try {
+          saveDocument();
+        } catch (error) {
+          console.error('[documents] a document could not be saved before a move:', error);
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          useNotificationStore.getState().error('There’s no room on this device to save this document first, so it wasn’t moved.');
+        }
+        // What's moved is the stored copy, which isn't what's on the screen now.
+        if (usePersistenceStore.getState().isDirty) return;
       }
 
       useTransferStore.getState().begin(docId, 'to-relay');
-      const onProgress = (phase: TransferState) =>
-        useTransferStore.getState().setPhase(phase);
-      let result = await service.transferToRelay(docId, { onProgress });
+      // What was moved is listed by then. A new list can take long, or never come, so nothing waits for it.
+      const listAgain = () => void fetchDocumentList().catch((error) => console.warn('[documents] no new list after a move:', error));
+      try {
+        const to = { relay: useConnectionStore.getState().host?.address ?? 'unknown', workspace: activeWorkspaceId() };
+        const onProgress = (phase: TransferState) =>
+          useTransferStore.getState().setPhase(phase);
+        let result = await service.transferToRelay(docId, { onProgress });
 
-      // JP-375: the relay tombstoned this id (deleted, or restored under a new
-      // id) and refused the blind re-create. Offer the two safe paths instead of
-      // dead-ending: upload the local copy as a NEW document (non-destructive
-      // default), or deliberately restore the original for everyone.
-      if (result.tombstoned) {
-        const choice = await promptTombstonedPublish();
-        if (choice === 'cancel') {
-          useTransferStore.getState().reset();
-          return;
-        }
-        const { useNotificationStore } = await import('../../store/notificationStore');
-        if (choice === 'new-copy') {
-          const original = loadDocumentFromStorage(docId);
-          if (!original) {
-            useTransferStore.getState().fail('Document not found locally');
-            useNotificationStore.getState().error('Move to Relay failed: document not found locally.');
+        // JP-375: the relay tombstoned this id (deleted, or restored under a new
+        // id) and refused the blind re-create. Offer the two safe paths instead of
+        // dead-ending: upload the local copy as a NEW document (non-destructive
+        // default), or deliberately restore the original for everyone.
+        if (result.tombstoned) {
+          const choice = await promptTombstonedPublish();
+          if (choice === 'cancel') return;
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          if (choice === 'new-copy') {
+            const original = loadDocumentFromStorage(docId);
+            if (!original) {
+              useTransferStore.getState().fail('Document not found locally');
+              useNotificationStore.getState().error('Move to Relay failed: document not found locally.');
+              return;
+            }
+            const copy = {
+              ...original,
+              id: crypto.randomUUID(),
+              name: `${original.name} (Copy)`,
+              isRelayDocument: false,
+            };
+            delete copy.ownerId;
+            delete copy.ownerName;
+            delete copy.collectionId;
+            try {
+              saveDocumentToStorage(copy);
+            } catch (error) {
+              console.error('[documents] no room for a second copy:', error);
+              useNotificationStore.getState().error('There’s no room on this device for a second copy, so nothing was moved.');
+              return;
+            }
+            useDocumentRegistry.getState().registerLocal(getDocumentMetadata(copy));
+            useTransferStore.getState().begin(copy.id, 'to-relay');
+            const copyResult = await service.transferToRelay(copy.id, { onProgress });
+            if (!copyResult.success) {
+              useTransferStore.getState().fail(friendlyTransferError(copyResult.error, copyResult.code));
+              useNotificationStore
+                .getState()
+                .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error, copyResult.code)}`);
+              return;
+            }
+            useDocumentRegistry.getState().registerRemote(getDocumentMetadata(copyResult.document ?? copy), to.relay, 'owner', 'synced', to.workspace);
+            useNotificationStore.getState().success('Uploaded as a new document on the relay.');
+            listAgain();
             return;
           }
-          const copy = {
-            ...original,
-            id: crypto.randomUUID(),
-            name: `${original.name} (Copy)`,
-            isRelayDocument: false,
-          };
-          delete copy.ownerId;
-          delete copy.ownerName;
-          delete copy.collectionId;
-          saveDocumentToStorage(copy);
-          useDocumentRegistry.getState().registerLocal(getDocumentMetadata(copy));
-          useTransferStore.getState().begin(copy.id, 'to-relay');
-          const copyResult = await service.transferToRelay(copy.id, { onProgress });
-          if (!copyResult.success) {
-            useTransferStore.getState().fail(friendlyTransferError(copyResult.error, copyResult.code));
-            useNotificationStore
-              .getState()
-              .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error, copyResult.code)}`);
-            return;
-          }
-          useDocumentRegistry.getState().removeDocument(copy.id);
-          await fetchDocumentList();
-          useTransferStore.getState().reset();
-          useNotificationStore.getState().success('Uploaded as a new document on the relay.');
+          // 'restore-original' — deliberate, Owner/admin-gated resurrection of the
+          // same id; falls through to the normal in-place post-promotion steps.
+          useTransferStore.getState().begin(docId, 'to-relay');
+          result = await service.transferToRelay(docId, { onProgress, overrideTombstone: true });
+        }
+
+        if (!result.success) {
+          useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          useNotificationStore
+            .getState()
+            .error(`Move to Relay failed: ${friendlyTransferError(result.error, result.code)}`);
           return;
         }
-        // 'restore-original' — deliberate, Owner/admin-gated resurrection of the
-        // same id; falls through to the normal in-place post-promotion steps.
-        useTransferStore.getState().begin(docId, 'to-relay');
-        result = await service.transferToRelay(docId, { onProgress, overrideTombstone: true });
-      }
+        // The workspace's entry takes the place of the local one. In one step: open,
+        // it stays the active document, for whatever asks which one that is
+        // (DSK-308), and read-only until it's open from there. Another workspace can
+        // be signed in to by now.
+        const moved = result.document ?? loadDocumentFromStorage(docId);
+        if (moved) useDocumentRegistry.getState().registerRemote(getDocumentMetadata(moved), to.relay, 'owner', 'synced', to.workspace);
 
-      if (!result.success) {
-        useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
-        const { useNotificationStore } = await import('../../store/notificationStore');
-        useNotificationStore
-          .getState()
-          .error(`Move to Relay failed: ${friendlyTransferError(result.error, result.code)}`);
-        return;
-      }
-      useDocumentRegistry.getState().removeDocument(docId);
+        // The doc is now a workspace doc; drop any LOCAL collection membership so it
+        // lands Unassigned in the workspace (a local collection can't hold a
+        // workspace doc — JP-366) instead of leaving a dangling `collectionId` the
+        // workspace doesn't know. The user re-files it into a workspace collection.
+        useCollectionStore.getState().assignDocument(docId, null);
 
-      // The doc is now a workspace doc; drop any LOCAL collection membership so it
-      // lands Unassigned in the workspace (a local collection can't hold a
-      // workspace doc — JP-366) instead of leaving a dangling `collectionId` the
-      // workspace doesn't know. The user re-files it into a workspace collection.
-      useCollectionStore.getState().assignDocument(docId, null);
+        // Purge any stale local prose CRDT room BEFORE the doc re-joins as a relay
+        // doc. A doc previously moved Cloud→Personal keeps its `host:docId`
+        // y-indexeddb room on disk; without this, re-promote reloads that stale
+        // prose and merges it with the relay's fresh re-seed from richTextPages —
+        // duplicating every page (JP-282). richTextPages (just saved to the relay)
+        // is the source of truth, so the client adopts the relay copy cleanly.
+        await purgeLocalDocRoom(docId);
 
-      // Purge any stale local prose CRDT room BEFORE the doc re-joins as a relay
-      // doc. A doc previously moved Cloud→Personal keeps its `host:docId`
-      // y-indexeddb room on disk; without this, re-promote reloads that stale
-      // prose and merges it with the relay's fresh re-seed from richTextPages —
-      // duplicating every page (JP-282). richTextPages (just saved to the relay)
-      // is the source of truth, so the client adopts the relay copy cleanly.
-      await purgeLocalDocRoom(docId);
+        listAgain();
 
-      await fetchDocumentList();
-
-      // Dropping the local entry above cleared the active document when this
-      // is the one open, and the list doesn't set it, so nothing could tell it
-      // was open: Share said "Open a document to share it." for the document
-      // just moved so it could be shared (DSK-308). Read fresh: the transfer
-      // was awaited, and another document may have been opened meanwhile.
-      if (usePersistenceStore.getState().currentDocumentId === docId) {
-        useDocumentRegistry.getState().setActiveDocument(docId);
-      }
-
-      // If the promoted doc is the one open in the editor and we have an
-      // authenticated relay session, join it on the relay so edits sync
-      // immediately (convert-in-place keeps the same id). This is what turns
-      // the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
-      // synced session.
-      if (docId === currentDocumentId && signedIn) {
-        // Open the just-promoted (now relay) doc live. `ensureCollabSessionForDoc`
-        // handles both a REST-only sign-in (cold start → `startSession`) and an
-        // already-active session (→ `switchDocument`); calling `switchDocument`
-        // directly assumes an active session config, which a REST-only sign-in
-        // doesn't have.
+        // If the promoted doc is the one open in the editor, join it on the relay so
+        // edits sync immediately (convert-in-place keeps the same id). This is what
+        // turns the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
+        // synced session. Another one opened meanwhile keeps its own. Without a live
+        // connection, too: what's done next has to go there once there is one.
+        // `ensureCollabSessionForDoc` handles both a REST-only sign-in (cold start →
+        // `startSession`) and an already-active session (→ `switchDocument`); calling
+        // `switchDocument` directly assumes an active session config, which a
+        // REST-only sign-in doesn't have.
         await ensureCollabSessionForDoc(docId);
+      } catch (error) {
+        console.error('[documents] a move to the workspace ended in an error:', error);
+        const { useNotificationStore } = await import('../../store/notificationStore');
+        const why = transferErrorText(error instanceof Error ? error.message : undefined, transferErrorCode(error));
+        useNotificationStore.getState().error(`Move to Relay failed: ${why}`);
+      } finally {
+        // The end of the move, however that went: it can be edited again.
+        if (isMoveUnderWay()) useTransferStore.getState().reset();
       }
-      useTransferStore.getState().reset();
     },
-    [currentDocumentId, saveDocument, fetchDocumentList, currentUser, signedIn]
+    [currentDocumentId, saveDocument, fetchDocumentList, currentUser]
   );
 
   const handleMoveToPersonal = useCallback(
@@ -1003,7 +1121,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       if (!entry) return;
       const record = entry.record;
       if (record.type !== 'remote') return;
-      if (isTransferRunning(useTransferStore.getState().phase)) {
+      if (isMoveUnderWay()) {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().warning('A document transfer is already in progress.');
         return;
@@ -1022,7 +1140,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         danger: true,
       });
       // Another transfer can have started while the question was open.
-      if (!isAgreed || isTransferRunning(useTransferStore.getState().phase)) return;
+      if (!isAgreed || isMoveUnderWay()) return;
 
       useTransferStore.getState().begin(docId, 'to-personal');
       const result = await service.transferToPersonal(docId, {
@@ -1125,6 +1243,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     clearSelection();
   }, [filterMode, collectionFilter, sort, groupBy, clearSelection]);
 
+  const selectedToMove = documentList.filter((d) => selectedIds.has(d.id) && mayMoveDocument(d));
+
   const handleBulkAssign = useCallback(
     (collectionId: string | null) => {
       assignDocumentsScoped(Array.from(selectedIds), collectionId);
@@ -1133,18 +1253,15 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   );
 
   const handleBulkAssignNewCollection = useCallback(async () => {
-    const name = await promptDialog({
-      title: 'New collection',
-      label: 'Collection name',
-      placeholder: 'e.g. Q3 Planning',
-      confirmLabel: 'Create',
-    });
+    const name = await promptDialog(NEW_COLLECTION);
     if (!name) return;
-    // In the documents' own place, as for a single one, so that it can hold them.
-    const scopes = new Set(Array.from(selectedIds, docScopeOf));
+    // In the documents' own place, as for a single one, so that it can hold
+    // them: that of those that can go in it, if any can.
+    const ids = selectedToMove.length > 0 ? selectedToMove.map((d) => d.id) : Array.from(selectedIds);
+    const scopes = new Set(ids.map(docScopeOf));
     const id = syncedActions.createCollection(name, undefined, scopes.size === 1 ? [...scopes][0] : undefined);
     if (id) assignDocumentsScoped(Array.from(selectedIds), id);
-  }, [selectedIds]);
+  }, [selectedIds, selectedToMove]);
 
   const handleBulkDelete = useCallback(async () => {
     const ids = Array.from(selectedIds);
@@ -1273,43 +1390,30 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   }, [selectedIds]);
 
   // Collection management
-  const handleCreateCollection = useCallback(async () => {
+  const handleCreateCollection = useCallback(async (): Promise<string | null> => {
     let name: string | null;
-    let scope: CollectionScope;
-    // Offer a Workspace/local picker only to somebody who may add to the workspace
-    // they're signed into; otherwise a collection can only be local, so skip the
-    // choice and create it local.
-    if (isCloudSignedIn() && mayAddToWorkspace()) {
+    let scope: CollectionScope = 'local';
+    // Where to save it is a question only for somebody who may add to the
+    // workspace they're signed in to. Otherwise it can only be on this device.
+    if (mayChangeWorkspaceCollections) {
       const res = await promptDialog({
-        title: 'New collection',
-        label: 'Collection name',
-        placeholder: 'e.g. Q3 Planning',
-        confirmLabel: 'Create',
+        ...NEW_COLLECTION,
         choice: {
           label: 'Save in',
           initialValue: 'workspace',
           options: [
-            { value: 'workspace', label: 'Workspace' },
+            { value: 'workspace', label: workspaceName ?? 'Cloud workspace' },
             { value: 'local', label: 'This device' },
           ],
         },
       });
       name = res?.value ?? null;
-      scope = res?.choice === 'local' ? 'local' : 'workspace';
+      if (res?.choice === 'workspace') scope = 'workspace';
     } else {
-      name = await promptDialog({
-        title: 'New collection',
-        label: 'Collection name',
-        placeholder: 'e.g. Q3 Planning',
-        confirmLabel: 'Create',
-      });
-      scope = 'local';
+      name = await promptDialog(NEW_COLLECTION);
     }
-    if (!name) return;
-    const id = syncedActions.createCollection(name, undefined, scope);
-    // Surface the new (empty) collection so it's immediately visible + manageable.
-    if (id) setGroupBy('collection');
-  }, [setGroupBy]);
+    return name ? syncedActions.createCollection(name, undefined, scope) || null : null;
+  }, [mayChangeWorkspaceCollections, workspaceName]);
 
   const handleRenameCollection = useCallback(
     async (collection: Collection) => {
@@ -1317,28 +1421,27 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         title: 'Rename collection',
         label: 'Collection name',
         initialValue: collection.name,
+        maxLength: MAX_COLLECTION_NAME_LENGTH,
         confirmLabel: 'Rename',
       });
-      if (!name) return;
-      syncedActions.renameCollection(collection.id, name);
-      setActiveCollectionMenu(null);
+      if (name) syncedActions.renameCollection(collection.id, name);
     },
     []
   );
 
   const handleDeleteCollection = useCallback(
     async (collection: Collection) => {
+      const forWhom = isWorkspaceCollection(collection) ? `It goes for everyone in ${workspaceName ?? 'the workspace'}. ` : '';
       const ok = await confirmDialog({
         title: `Delete collection “${collection.name}”?`,
-        message: 'The collection is removed. The documents inside it aren’t deleted — they become Unassigned.',
+        message: `${forWhom}The documents in it stay.`,
         confirmLabel: 'Delete collection',
         danger: true,
       });
-      if (!ok) return;
-      syncedActions.deleteCollection(collection.id);
-      setActiveCollectionMenu(null);
+      if (ok) syncedActions.deleteCollection(collection.id);
+      return ok;
     },
-    []
+    [workspaceName]
   );
 
   const handleRecolor = useCallback(
@@ -1357,12 +1460,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   );
 
   const handleAssignNewCollectionFor = useCallback(async (docId: string) => {
-    const name = await promptDialog({
-      title: 'New collection',
-      label: 'Collection name',
-      placeholder: 'e.g. Q3 Planning',
-      confirmLabel: 'Create',
-    });
+    const name = await promptDialog(NEW_COLLECTION);
     if (!name) return;
     // Create the collection in the document's own scope so it can hold it
     // (a workspace doc → workspace collection, a local doc → local collection).
@@ -1399,7 +1497,12 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     groupedSections,
     documentCounts,
     collections,
-    collectionsMap,
+    collectionsStatus,
+    handleRetryCollections,
+    collectionCounts,
+    workspaceName,
+    canReachWorkspace,
+    mayChangeWorkspaceCollections,
     assignments,
     accentByDoc,
     allTags,
@@ -1411,6 +1514,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     setSearchQuery,
     collectionFilter,
     setCollectionFilter,
+    chosenCollection,
     view,
     sort,
     groupBy,
@@ -1421,11 +1525,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     toggleCollapsed,
     selectedIds,
     hasSelection,
+    selectedToMove,
     handleSelectToggle,
     handleSelectAll,
     clearSelection,
-    activeCollectionMenu,
-    setActiveCollectionMenu,
     pdfExportOpen,
     setPdfExportOpen,
     offlineStatuses,
@@ -1496,7 +1599,7 @@ function managesWorkspace(userRole?: string): boolean {
  * else is `failed`. Only a 410 says a document was deleted: the relay answers
  * 404 for one it can't find just now, such as a cold index after a restart
  * (`not-found`), and a client must not take that as deleted (DSK-269). A local document the Trash had no room to keep is
- * `no-room`.
+ * `no-room`, and one that's on its way to the workspace, or out of it, is `moving`.
  */
 export type DeleteRefusal =
   | 'signed-out'
@@ -1507,6 +1610,7 @@ export type DeleteRefusal =
   | 'forbidden'
   | 'session'
   | 'failed'
+  | 'moving'
   | 'no-room';
 
 /**
@@ -1557,6 +1661,8 @@ export function refusalMessage(name: string, refusal: DeleteRefusal): string {
       return `“${name}” wasn’t deleted: your session needed renewing. Try again.`;
     case 'no-room':
       return `“${name}” wasn’t deleted: there’s no room on this device to keep it in the Trash.`;
+    case 'moving':
+      return `“${name}” is moving. Delete it once it’s there.`;
     case 'failed':
       return `“${name}” wasn’t deleted. Check your connection and try again.`;
   }
@@ -1568,7 +1674,7 @@ function reportRefusal(name: string, refusal: DeleteRefusal): void {
     const notify = useNotificationStore.getState();
     const message = refusalMessage(name, refusal);
     if (refusal === 'gone') notify.info(message);
-    else if (refusal === 'signed-out' || refusal === 'offline' || refusal === 'not-connected') notify.warning(message);
+    else if (refusal === 'signed-out' || refusal === 'offline' || refusal === 'not-connected' || refusal === 'moving') notify.warning(message);
     else notify.error(message);
   });
 }
@@ -1588,6 +1694,8 @@ function selectionFailureCause(refusal: DeleteRefusal, one: boolean): string | n
       return 'your session needed renewing; try again';
     case 'no-room':
       return `there’s no room on this device to keep ${them} in the Trash`;
+    case 'moving':
+      return `${one ? 'it’s' : 'they’re'} moving; delete ${them} after that`;
     case 'not-found':
       return `${one ? 'it' : 'they'} couldn’t be found in the workspace just now; try again in a moment`;
     case 'failed':
@@ -1625,7 +1733,7 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
-  if (reason === 'moving-to-trash' || reason === 'moving-to-personal') return readOnlyNote(reason);
+  if (reason === 'moving-to-trash' || reason === 'moving-to-personal' || reason === 'moving-to-workspace') return readOnlyNote(reason);
   if (reason === 'not-here-yet' || reason === 'content-lost') return readOnlyNote(reason);
   if (reason === 'read-only') return readOnlyNote('view-only');
   return null;

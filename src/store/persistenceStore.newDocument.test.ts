@@ -26,7 +26,9 @@ vi.mock('../collaboration/SyncStateManager', () => ({
 }));
 
 import '../shapes/Rectangle';
-import { usePersistenceStore } from './persistenceStore';
+import { usePageStore } from './pageStore';
+import { initializePersistence, reattachAwaitingRelayDocument, usePersistenceStore } from './persistenceStore';
+import { useRelayDocumentStore } from './relayDocumentStore';
 import { createDocument, STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 import type { Shape } from '../shapes/Shape';
 
@@ -110,6 +112,32 @@ it('starts a new document from nothing, whatever was open before', () => {
   const afterFull = comparable(firstSaveOfANewDocument());
 
   expect(afterFull).toEqual(fresh);
+});
+
+it('saves a new document that takes the place of one that isn’t on this device', () => {
+  // The app starts signed out, and the workspace document that was open last has no copy here.
+  localStorage.clear();
+  localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, 'doc-away');
+  usePersistenceStore.setState({ documents: { 'doc-away': { id: 'doc-away', name: 'Away', pageCount: 1, createdAt: 1, modifiedAt: 1, isRelayDocument: true } } });
+  initializePersistence();
+  expect(persistence()).toMatchObject({ currentDocumentId: 'doc-away', isAwaitingRelayLoad: true, relayDocContentPending: true });
+  firstSaveOfANewDocument();
+  // And no sign-in takes it for the one that the workspace is to be asked for.
+  expect(persistence()).toMatchObject({ isAwaitingRelayLoad: false, relayDocContentPending: false });
+});
+
+it('stays, when the workspace’s answer about that one comes after it was made', async () => {
+  localStorage.clear();
+  usePersistenceStore.setState({ currentDocumentId: 'doc-away', currentDocumentName: 'Away', documents: {}, isAwaitingRelayLoad: true, relayDocContentPending: true });
+  let answer = (_: DiagramDocument) => {};
+  const asked = vi.spyOn(useRelayDocumentStore.getState(), 'loadRelayDocument').mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  const reattached = reattachAwaitingRelayDocument();
+  expect(asked).toHaveBeenCalledExactlyOnceWith('doc-away', { orCopyHere: true });
+  persistence().newDocument('Mine');
+  const shapes = JSON.stringify(usePageStore.getState().pages);
+  answer({ ...fullDocument(), id: 'doc-away', name: 'Away', isRelayDocument: true });
+  await reattached;
+  expect([persistence().currentDocumentName, JSON.stringify(usePageStore.getState().pages)]).toEqual(['Mine', shapes]);
 });
 
 it('saves nothing for an untouched new document opened after one with content', () => {

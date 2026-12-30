@@ -2,10 +2,11 @@
  * Tests for ReferenceManagerDialog (JP-89 slice 5).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ReferenceManagerDialog } from './ReferenceManagerDialog';
 import { useReferenceStore } from '../store/referenceStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { usePersistenceStore } from '../store/persistenceStore';
 import { setMovingToTrash } from '../store/movingToTrash';
 import { closeDocument, OPEN_DOC_ID, openEditableDocument } from '../test/openDocument';
 
@@ -63,6 +64,23 @@ describe('ReferenceManagerDialog', () => {
 
     await waitFor(() => expect(useReferenceStore.getState().itemOrder).toContain('10.1000/xyz'));
     expect(screen.getByText(/Resolved/)).toBeTruthy();
+  });
+
+  it.each([
+    ['looked up', 'Add by DOI', '10.1000/xyz', 'Look up'],
+    ['pasted', 'Import BibTeX or CSL-JSON', '[{"id":"smith2020","type":"article-journal","title":"On Things"}]', 'Import'],
+  ])('what’s %s isn’t added to another document that’s open by then', async (_, field, value, button) => {
+    let found: (value: unknown) => void = () => undefined;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => (found = resolve))));
+    const info = vi.spyOn(useNotificationStore.getState(), 'info');
+    usePersistenceStore.getState().newDocument('Plan');
+    render(<ReferenceManagerDialog onClose={noop} />);
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    act(() => usePersistenceStore.getState().newDocument('Another'));
+    found({ ok: true, status: 200, json: async () => ({ DOI: '10.1000/xyz', type: 'article-journal', title: 'Resolved' }) });
+    await waitFor(() => expect(info.mock.calls).toEqual([['The references weren’t added: you had gone on to another page or document by then.']]));
+    expect(useReferenceStore.getState().itemOrder).toEqual([]);
   });
 
   it('surfaces an error toast for an invalid DOI (no network call)', async () => {

@@ -10,7 +10,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
-import { usePersistenceStore, AUTO_SAVE_DEBOUNCE } from '../store/persistenceStore';
+import { usePersistenceStore, AUTO_SAVE_DEBOUNCE, isRelayDocId, wasDeletedElsewhere } from '../store/persistenceStore';
 import { useRichTextStore } from '../store/richTextStore';
 import { useRichTextPagesStore, type RichTextPage } from '../store/richTextPagesStore';
 import { prosePageMetaChanged } from '../collaboration/proseInvariant';
@@ -62,6 +62,15 @@ function setStatus(next: AutoSaveStatus): void {
   statusListeners.forEach((fn) => fn());
 }
 
+/** The document has unsaved changes. It's marked also when there's no room to write the mark down. */
+function markUnsaved(): void {
+  try {
+    usePersistenceStore.getState().markDirty();
+  } catch (err) {
+    console.warn('No room to note that the document has unsaved changes:', err);
+  }
+}
+
 function performSave(): void {
   if (!usePersistenceStore.getState().autoSaveEnabled) return;
   try {
@@ -70,17 +79,22 @@ function performSave(): void {
       usePersistenceStore.getState().saveDocument();
       useRichTextStore.getState().clearDirty();
     });
+    pendingSave = false;
     setStatus('saved');
     onSaveListeners.forEach((fn) => fn());
     setTimeout(() => {
       if (status === 'saved') setStatus('idle');
     }, 2000);
   } catch (err) {
+    // It stays pending: there may be room by the time the document is left, or
+    // with the next change. So the text counts as changed again from here on.
+    useRichTextStore.getState().clearDirty();
+    // Taken for saved, if it was only the list of documents that didn't fit.
+    markUnsaved();
     setStatus('error');
     const error = err instanceof Error ? err : new Error(String(err));
     onErrorListeners.forEach((fn) => fn(error));
   }
-  pendingSave = false;
 }
 
 function scheduleDebouncedSave(): void {
@@ -99,6 +113,12 @@ function writingPagesChanged(prev: Record<string, RichTextPage>, next: Record<st
   }
   return Object.keys(prev).some((id) => !(id in next));
 }
+
+/**
+ * Whether the open document has any. `pendingSave` doesn't say: a save that failed
+ * stays pending, and its document can be closed by now.
+ */
+const hasUnsavedChanges = (): boolean => usePersistenceStore.getState().isDirty;
 
 function flushNow(): void {
   if (timeoutId) {
@@ -120,7 +140,10 @@ function install(debounceMs: number): void {
   installedDebounceMs = debounceMs;
 
   registerAutoSaveFlush(() => {
-    if (!pendingSave && !timeoutId) return;
+    // Leaving a document stores it once more, but for one that another tab has
+    // deleted: that would bring it back, with nothing new in it.
+    const isWaiting = pendingSave && hasUnsavedChanges();
+    if (!isWaiting && (!timeoutId || wasDeletedElsewhere())) return;
     flushNow();
   });
   registerAutoSaveCancel(() => {
@@ -133,7 +156,7 @@ function install(debounceMs: number): void {
 
   const documentChanged = (): void => {
     if (isAutoSaveSuppressed()) return;
-    usePersistenceStore.getState().markDirty();
+    markUnsaved();
     scheduleDebouncedSave();
   };
 
@@ -192,7 +215,7 @@ function install(debounceMs: number): void {
   });
 
   window.addEventListener('beforeunload', (e: BeforeUnloadEvent) => {
-    if (pendingSave || usePersistenceStore.getState().isDirty) {
+    if (hasUnsavedChanges()) {
       if (timeoutId) {
         clearTimeout(timeoutId);
         timeoutId = null;
@@ -201,6 +224,7 @@ function install(debounceMs: number): void {
         usePersistenceStore.getState().saveDocument();
       } catch (err) {
         console.error('Failed to save on unload:', err);
+        markUnsaved(); // as above, or it would close without a word
       }
     }
     if (usePersistenceStore.getState().isDirty) {
@@ -216,7 +240,7 @@ function install(debounceMs: number): void {
   // *do* fire there — `visibilitychange` → hidden and `pagehide` — so a
   // pending debounced edit isn't lost when a PWA goes to the background.
   const flushOnHide = (): void => {
-    if (!pendingSave && !usePersistenceStore.getState().isDirty) return;
+    if (!hasUnsavedChanges()) return;
     try {
       flushNow();
     } catch (err) {
@@ -227,6 +251,13 @@ function install(debounceMs: number): void {
     if (document.visibilityState === 'hidden') flushOnHide();
   });
   window.addEventListener('pagehide', flushOnHide);
+
+  // Another window can have this document open too, and shows what's stored of
+  // it. So it's stored before anyone gets to work there. A workspace's document
+  // reaches the other window by itself.
+  window.addEventListener('blur', () => {
+    if (!isRelayDocId(usePersistenceStore.getState().currentDocumentId)) flushOnHide();
+  });
 }
 
 /**

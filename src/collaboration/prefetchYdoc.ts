@@ -30,6 +30,7 @@ import {
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
+import { isBeingMade } from '../store/beingMade';
 import { getDocProvider } from '../store/relayDocumentStore';
 import { collabIdbRoom } from './collabRoom';
 import { doubledHalf } from './doubledProse';
@@ -54,6 +55,8 @@ export async function prefetchYdoc(
   { refresh = false }: { refresh?: boolean } = {},
 ): Promise<'seeded' | 'skipped' | 'unavailable' | 'failed'> {
   if (typeof indexedDB === 'undefined') return 'unavailable';
+  // What the workspace made of a new one waits for what's here (`handOver.ts`).
+  if (isBeingMade(docId)) return 'skipped';
 
   const provider = getDocProvider();
   if (!provider?.getYdoc) return 'unavailable';
@@ -123,6 +126,7 @@ function mergeRelayState(doc: YDoc, update: Uint8Array): void {
 
 /** Merge the relay's copy of `docId` into `doc`, over REST (DSK-318). Best-effort. */
 export async function mergeRelayYdoc(docId: string, doc: YDoc): Promise<void> {
+  if (isBeingMade(docId)) return;
   try {
     const bytes = await getDocProvider()?.getYdoc?.(docId);
     const update = bytes && stripSidecarHeader(bytes);

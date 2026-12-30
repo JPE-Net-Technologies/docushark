@@ -246,7 +246,7 @@ describe('notes sent by another device: the document went to Personal there, and
     const service = new DocumentTransferService({
       loadDocument: loadDocumentFromStorage, saveDocument: saveDocumentToStorage, getCurrentUser: () => ({ id: 'u', displayName: 'U' }),
       saveToHost: async () => {}, deleteFromHost: async () => {}, isAuthenticated: () => true, updateMetadata: () => {},
-      isOnHost: async () => false, removeDocument: () => {},
+      isOnHost: async () => false, removeDocument: () => {}, restorePersonal: () => {}, workspace: () => 'ws1', takeBackFromHost: async () => {}, goOnUnderAnotherId: () => {},
       openDocument: async (id) => usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument(id)),
       takeWhole: async (id) => loadDocumentFromStorage(id)!,
     });

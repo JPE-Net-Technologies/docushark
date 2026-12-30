@@ -69,12 +69,16 @@ vi.mock('../../api/webClient', () => ({
   },
   WebClientError: class extends Error {},
 }));
-vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn() }));
+vi.mock('../confirm/confirmStore', () => ({
+  confirmDialog: vi.fn(),
+  useConfirmStore: { getState: () => ({ current: null }), subscribe: () => () => {} },
+}));
 vi.mock('../../api/relayConnection', () => ({
   loadConnection: h.loadConnection,
   clearJwt: vi.fn(),
   DEFAULT_CLOUD_BASE_URL: 'http://web',
   WORKSPACE_URL_BASE: 'space.docushark.app',
+  workspaceNamed: () => undefined,
 }));
 vi.mock('../../api/completeCloudSignIn', () => ({ completeCloudSignIn: h.completeCloudSignIn }));
 vi.mock('../../api/cloudAuth', async () => {

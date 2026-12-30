@@ -8,32 +8,29 @@ function doc(extra: Partial<DiagramDocument> = {}): DiagramDocument {
 
 describe('stampCollectionMembership (JP-159 clobber guard)', () => {
   it('stamps collectionId when the doc is assigned', () => {
-    const out = stampCollectionMembership(doc(), 'c1', true);
+    const out = stampCollectionMembership(doc(), 'c1');
     expect(out.collectionId).toBe('c1');
   });
 
-  it('overrides a stale body collectionId with the store assignment', () => {
-    const out = stampCollectionMembership(doc({ collectionId: 'old' }), 'c2', true);
+  it('overrides a stale body collectionId with the one it is in', () => {
+    const out = stampCollectionMembership(doc({ collectionId: 'old' }), 'c2');
     expect(out.collectionId).toBe('c2');
   });
 
   it('returns the same object when already matching (no needless clone)', () => {
     const d = doc({ collectionId: 'c1' });
-    expect(stampCollectionMembership(d, 'c1', true)).toBe(d);
+    expect(stampCollectionMembership(d, 'c1')).toBe(d);
+    const loose = doc();
+    expect(stampCollectionMembership(loose, null)).toBe(loose);
   });
 
-  it('strips a stale membership when unassigned AND listed (honours unassign)', () => {
-    const out = stampCollectionMembership(doc({ collectionId: 'c1' }), undefined, true);
-    expect(out.collectionId).toBeUndefined();
+  it('strips a stale membership when it is in none (honours unassign)', () => {
+    const out = stampCollectionMembership(doc({ collectionId: 'c1' }), null);
+    expect('collectionId' in out).toBe(false);
   });
 
-  it('preserves body membership when unassigned but NOT listed (pre-reconcile race)', () => {
-    const out = stampCollectionMembership(doc({ collectionId: 'c1' }), undefined, false);
-    expect(out.collectionId).toBe('c1');
-  });
-
-  it('is a no-op for an unassigned doc with no membership', () => {
-    const d = doc();
-    expect(stampCollectionMembership(d, undefined, true)).toBe(d);
+  it('keeps the body’s when this device can’t tell (before the first read, or after leaving its workspace)', () => {
+    const d = doc({ collectionId: 'c1' });
+    expect(stampCollectionMembership(d, undefined)).toBe(d);
   });
 });

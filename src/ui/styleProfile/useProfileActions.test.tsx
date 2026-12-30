@@ -23,7 +23,8 @@ import '../../shapes/Rectangle';
 import type { RectangleShape } from '../../shapes/Shape';
 import { useDocumentStore } from '../../store/documentStore';
 import { seedProfiles, useStyleProfileStore, type StyleProfile } from '../../store/styleProfileStore';
-import { ensureStyleProfilesHydrated, resetStyleProfileSync } from '../../store/styleProfileSync';
+import { ensureStyleProfilesHydrated } from '../../store/styleProfileSync';
+import { leaveWorkspaceProfiles } from '../../store/workspaceStyleProfiles';
 import { StudioModal } from './studio/StudioModal';
 import { useProfileActions } from './useProfileActions';
 
@@ -37,7 +38,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 type Actions = ReturnType<typeof useProfileActions>;
 
 beforeEach(async () => {
-  resetStyleProfileSync();
+  leaveWorkspaceProfiles();
   useDocumentStore.getState().addShape(red);
   useStyleProfileStore.setState({ profiles: seedProfiles([{ ...style('Mine'), favorite: false, scope: 'local' }], []) });
   relay.list = [style('A'), style('B')];

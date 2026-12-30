@@ -36,9 +36,10 @@ declare module '@tiptap/core' {
       /**
        * Swap the source of the currently selected image in place — preserves its
        * position (incl. gallery membership) + float, and resets the explicit
-       * width/height so the new image takes its natural size.
+       * width/height so the new image takes its natural size. With `of`, the
+       * image that has this source, whatever is selected by now.
        */
-      replaceSelectedImage: (options: { src: string; alt?: string }) => ReturnType;
+      replaceSelectedImage: (options: { src: string; alt?: string; of?: string; at?: number }) => ReturnType;
       /** Delete the selected image (removes the whole gallery if it was the last). */
       removeSelectedImage: () => ReturnType;
     };
@@ -409,15 +410,24 @@ export const ResizableImage = Node.create<ResizableImageOptions>({
       replaceSelectedImage:
         (options) =>
         ({ state, dispatch }) => {
-          const sel = state.selection;
-          if (!(sel instanceof NodeSelection) || sel.node.type.name !== this.name) return false;
-          const { from } = sel;
+          const { selection } = state;
+          const isSelected = selection instanceof NodeSelection && selection.node.type.name === this.name;
+          const { at: before = selection.from, of = isSelected ? (selection.node.attrs['src'] as string | null) : undefined } = options;
+          // The file took a moment: another image can be selected by now, or none.
+          // Of two copies of a picture it's the one nearest to where it was.
+          let at = -1;
+          state.doc.descendants((node, pos) => {
+            if (node.type.name !== this.name || node.attrs['src'] !== of) return;
+            if (at < 0 || Math.abs(pos - before) < Math.abs(at - before)) at = pos;
+          });
+          if (at < 0) return false;
+          const { attrs } = state.doc.nodeAt(at)!;
           if (dispatch) {
             dispatch(
-              state.tr.setNodeMarkup(from, undefined, {
-                ...sel.node.attrs,
+              state.tr.setNodeMarkup(at, undefined, {
+                ...attrs,
                 src: options.src,
-                alt: options.alt ?? sel.node.attrs['alt'] ?? null,
+                alt: options.alt ?? attrs['alt'] ?? null,
                 // Drop the old dimensions so the replacement isn't squeezed into
                 // the previous image's box; float/wrap is kept via the spread.
                 width: null,

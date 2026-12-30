@@ -319,6 +319,7 @@ describe('a delete the relay refuses says why, and keeps the local writing cache
         },
       });
       const { result } = renderHook(() => useDocumentBrowserModel());
+      listed = 0; // the page asks once itself, for the collections
 
       await answering(true, () => result.current.handleDelete('r1'));
       await settle();

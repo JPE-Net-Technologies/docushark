@@ -57,6 +57,8 @@ import { useHistoryStore } from '../store/historyStore';
 import { usePageStore } from '../store/pageStore';
 import { requestPageDelete } from '../store/pendingPageDeleteStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
+import { isWanted, want } from '../store/wantedDocument';
 import { initializePersistence, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { REFUSED_SAVES_KEY } from '../store/refusedSaves';
@@ -73,6 +75,7 @@ import { useConfirmStore } from '../ui/confirm/confirmStore';
 import { canMoveToPersonal, useDocumentBrowserModel } from '../ui/settings/useDocumentBrowserModel';
 import { resetTransferService } from './DocumentTransferService';
 import { startDocumentTransfers } from './documentTransfers';
+import { listStoredDocuments } from './otherTabs';
 import { putCopyBack } from './putCopyBack';
 
 const FILE = 'a'.repeat(64);
@@ -487,24 +490,53 @@ describe('nothing is deleted until the personal copy is stored', () => {
   });
 });
 
+it.each(['open', 'closed'])('a document that was clicked before, and is still being fetched, doesn’t open over the one that moves: %s', async (how) => {
+  const id = await openSaved();
+  await settle();
+  if (how === 'closed') act(() => usePersistenceStore.getState().newDocument());
+  const clicked = want('another');
+  await move(id);
+  expect([isWanted(clicked), isInWorkspace(id), personal().length]).toEqual([false, false, 1]);
+});
+
 describe('a step before that fails', () => {
   it('nobody is signed in any more', async () => {
     const id = await openSaved();
     await settle();
     act(() => useConnectionStore.getState().setToken(null));
+    const clicked = want('another');
     await move(id);
+    // Nothing was opened, so what was clicked before still can.
+    expect(isWanted(clicked)).toBe(true);
     expect(isInWorkspace(id)).toBe(true);
     expect(personal()).toEqual([]);
     expect(notices().join()).toContain('“Plan” is still in your workspace, as it was. You’re signed out');
   });
 
-  it('a page made here offline hasn’t been handed over', async () => {
+  it.each([['diagram', usePageStore], ['writing', useRichTextPagesStore]])('a %s page made here offline hasn’t been handed over', async (_, pages) => {
     const id = await openSaved();
     await settle();
-    act(() => usePendingSyncPages.getState().markPending('p9', id));
+    act(() => usePendingSyncPages.getState().markPending(pages.getState().createPage('Made offline'), id));
     await move(id);
     expectNothingMoved(id);
     expect(notices().join()).toMatch(/“Plan” is still in your workspace.*couldn’t get the latest of it/);
+  });
+
+  it.each(['another tab hands it over', 'no tab has it any more'])('a page made offline that isn’t here: %s', async (what) => {
+    const id = await openSaved();
+    await settle();
+    act(() => usePendingSyncPages.getState().markPending('not-here', id));
+    const ended = await startMove(id);
+    await settle(15_000);
+    expect([isTransferRunning(useTransferStore.getState().phase), isInWorkspace(id), personal()]).toEqual([true, true, []]);
+    if (what === 'another tab hands it over') {
+      act(() => usePendingSyncPages.getState().clearPending('not-here'));
+      await settle(1_000);
+      expect(personal()).toHaveLength(1);
+    }
+    await ended();
+    expect([isInWorkspace(id), personal().length]).toEqual([false, 1]);
+    act(() => usePendingSyncPages.getState().clearPending('not-here'));
   });
 
   describe('it can’t go live on this device, or its content is lost: it says so at once', () => {
@@ -1080,6 +1112,7 @@ describe('another tab, open since before the move, writes its list last, and Doc
       await useDocumentRegistry.persist.rehydrate();
     });
     if (isFull) refuseToStore((key) => lists.includes(key));
+    listStoredDocuments();
     startDocumentTransfers();
     vi.mocked(Storage.prototype.setItem).mockRestore?.();
     act(() => initializePersistence());
@@ -1104,13 +1137,15 @@ describe('another tab, open since before the move, writes its list last, and Doc
   it.each([
     ['moved to Trash', (id: string) => void usePersistenceStore.getState().deleteDocument(id)],
     ['deleted for good', (id: string) => usePersistenceStore.getState().permanentlyDeleteDocument(id)],
-  ])('one that was %s stays so, though the other tab had it open, and saved it again', async (_what, deleteIt) => {
+  ])('one that was %s stays so, unless the other tab had it open, and saved it again', async (_what, deleteIt) => {
+    const gone = await startAgain((copy) => act(() => deleteIt(copy.id)));
+    expect(listedAs(gone.id)).toBeUndefined();
+    expect(personal()).toEqual([]);
     const { id } = await startAgain((copy) => {
       act(() => deleteIt(copy.id));
       localStorage.setItem(STORAGE_KEYS.DOCUMENT_PREFIX + copy.id, JSON.stringify(copy));
     });
-    expect(listedAs(id)).toBeUndefined();
-    expect(personal()).toEqual([]);
+    expect(listedAs(id)).toBe('local');
   });
 
   it('one that went back to a workspace is that workspace’s to list', async () => {

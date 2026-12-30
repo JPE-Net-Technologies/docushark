@@ -35,6 +35,7 @@ vi.mock('../api/relayConnection', () => ({
 // connectionStore (a plain zustand store, no import side effects) so the
 // token-aware reopen reads a realistic in-memory relay identity.
 import { ensureCollabSessionForDoc, chooseRelaySessionToken } from './ensureCollabSession';
+import { registerOpenDocumentIdSource } from './openDocumentSource';
 import { useConnectionStore } from '../store/connectionStore';
 import { clearNotLive, setNotLive, whyNotLive } from '../store/notLive';
 
@@ -49,6 +50,36 @@ describe('ensureCollabSessionForDoc', () => {
     record = { type: 'remote' };
     connection = { relayUrl: 'http://relay.example:9876' };
     useConnectionStore.getState().reset(); // no token → cold-boot (engine-only)
+    registerOpenDocumentIdSource(null); // each asks for the open one, but where it says otherwise
+  });
+
+  describe('for a document that isn’t the open one any more', () => {
+    it('leaves the session to the open one', async () => {
+      registerOpenDocumentIdSource(() => 'doc-1');
+      collab.isActive = true;
+      collab.config = { documentId: 'doc-1', serverUrl: 'ws://x/ws', token: 't' };
+      await ensureCollabSessionForDoc('doc-2');
+      expect(collab.switchDocument).not.toHaveBeenCalled();
+    });
+
+    it('starts none, also when another one was opened while it looked for the connection', async () => {
+      let open: string | null = 'doc-1';
+      registerOpenDocumentIdSource(() => open);
+      const asked = ensureCollabSessionForDoc('doc-1');
+      open = null;
+      await asked;
+      expect(collab.startSession).not.toHaveBeenCalled();
+      await ensureCollabSessionForDoc('doc-1');
+      expect(collab.startSession).not.toHaveBeenCalled();
+    });
+
+    it('says nothing of the open one', async () => {
+      registerOpenDocumentIdSource(() => 'doc-1');
+      setNotLive('doc-1', 'not-here-yet');
+      await ensureCollabSessionForDoc('doc-2');
+      expect(whyNotLive('doc-1')).toBe('not-here-yet');
+      clearNotLive();
+    });
   });
 
   it('no-ops when already active for the same doc', async () => {

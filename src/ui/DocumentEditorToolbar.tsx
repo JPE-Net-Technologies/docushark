@@ -251,12 +251,7 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
     async (e: ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = '';
-      if (!file || !editor) return;
-      try {
-        await replaceSelectedImageWithFile(editor, file);
-      } catch (err) {
-        console.error('Failed to replace image:', err);
-      }
+      if (file && editor) await replaceSelectedImageWithFile(editor, file);
     },
     [editor]
   );

@@ -145,11 +145,13 @@ const savedNote = () => {
   return Object.values(boards[activeBoardId!]!.notes)[0]!;
 };
 
-it('writes the list of documents once as a note is dragged, not at every step', () => {
+it('writes the list of documents when the note is saved, not at every step of its drag', () => {
   const writes = vi.spyOn(Storage.prototype, 'setItem');
   for (let step = 1; step <= 100; step++) board().moveNote(notes()[0]!.id, step, step);
-  expect(writes.mock.calls.filter(([key]) => key === STORAGE_KEYS.DOCUMENT_INDEX)).toHaveLength(1);
+  const listWrites = () => writes.mock.calls.filter(([key]) => key === STORAGE_KEYS.DOCUMENT_INDEX);
+  expect(listWrites()).toHaveLength(0);
   vi.advanceTimersByTime(60_000);
+  expect(listWrites()).toHaveLength(1);
   expect(savedNote()).toMatchObject({ x: 100, y: 100 });
 });
 

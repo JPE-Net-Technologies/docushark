@@ -22,6 +22,7 @@ import { YjsDocument } from './YjsDocument';
 import { hasOpenDocumentIdSource, readOpenDocumentId } from './openDocumentSource';
 import type { ProsePageMeta, CanvasPageMeta } from './YjsDocument';
 import { collabIdbRoom } from './collabRoom';
+import { finishMaking } from './finishMaking';
 import { UnifiedSyncProvider, AwarenessUserState } from './UnifiedSyncProvider';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { registerCollabOwnsActivePageLoad } from '../store/pageStore';
@@ -44,7 +45,7 @@ import {
   clearReconnectTerminal,
 } from '../store/connectionStore';
 import { attemptTokenRefresh } from '../api/tokenRefresh';
-import { standUpRestProvider } from '../api/restoreCloudSession';
+import { renewRestSession, standUpRestProvider } from '../api/restoreCloudSession';
 import { userFromRelayToken } from '../api/relayTokenUser';
 import { localPresence } from './localPresence';
 import { useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
@@ -54,10 +55,11 @@ import { RestDocumentProvider } from '../api/restDocumentProvider';
 import { clearJwt, saveConnection } from '../api/relayConnection';
 import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { isBeingMade } from '../store/beingMade';
 import { clearNotLive, setNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
-import { useCollectionStore } from '../store/collectionStore';
-import { useStyleProfileStore } from '../store/styleProfileStore';
+import { leaveWorkspaceCollections } from '../store/workspaceCollections';
+import { leaveWorkspaceProfiles } from '../store/workspaceStyleProfiles';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { mutateDocument } from '../store/writeProvenance';
 import type { JSONContent } from '@tiptap/core';
@@ -87,6 +89,8 @@ export interface CollaborationConfig {
   serverUrl: string;
   /** Document ID to collaborate on */
   documentId: string;
+  /** The document was made just now, so there's no sync data of it on this device. */
+  isNew?: boolean;
   /** Relay app token (RS256 JWT) obtained via Cloud sign-in. */
   token?: string;
   /** Local user info */
@@ -198,6 +202,8 @@ interface CollaborationState {
 interface CollaborationActions {
   /** Start a collaboration session */
   startSession: (config: CollaborationConfig) => void;
+  /** The workspace has the document now that it was asked to make: join it. */
+  joinMade: () => void;
   /** Stop the current collaboration session and drop the relay connection and
    *  auth with it. For removing a workspace; signing out is `signOut`. */
   stopSession: () => void;
@@ -517,17 +523,12 @@ function dropRelayIdentity(): void {
 
 /** Signed out: the workspace's collections and style profiles go with it. */
 function dropWorkspaceLibraries(): void {
-  // Leaving the workspace: drop its collections + forget its synced id set so
+  // Leaving the workspace: its collections go, with what's known of them, so
   // they don't bleed into the next session or local-only use (JP-366). Local
-  // (personal) collections are kept. Dynamic import for collectionSync avoids
-  // a module cycle (it pulls in SyncStateManager).
-  useCollectionStore.getState().dropWorkspaceCollections();
-  void import('../store/collectionSync').then((m) => m.resetWorkspaceSync());
-  // JP-301: same for style profiles — drop the workspace's synced set and
-  // forget the hydration flag so the next workspace pulls its own. Local
-  // (personal) profiles and the built-ins are kept.
-  useStyleProfileStore.getState().dropWorkspaceProfiles();
-  void import('../store/styleProfileSync').then((m) => m.resetStyleProfileSync());
+  // (personal) collections are kept.
+  leaveWorkspaceCollections();
+  // JP-301: same for style profiles, so the next workspace pulls its own.
+  leaveWorkspaceProfiles();
 }
 
 /**
@@ -548,6 +549,10 @@ function teardownSession(
   set: (partial: Partial<CollaborationState>) => void,
   opts: { preserveAuth: boolean },
 ): void {
+  // A new document that is left goes on in the background, once another one is open.
+  const left = useCollaborationStore.getState().config?.documentId;
+  if (left && isBeingMade(left)) queueMicrotask(() => void finishMaking(left));
+
   // JP-402: stop mirroring the (about-to-be-destroyed) Y.Doc's undo stacks.
   if (undoStackUnsubscribe) {
     undoStackUnsubscribe();
@@ -691,6 +696,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       } else {
         get()._setIdbSynced(true); // no IndexedDB → nothing to wait for
       }
+      // Nor is there for a document that was made just now, and somebody may be typing in it already.
+      if (config.isNew) get()._setIdbSynced(true);
 
       // The local engine is live now — Y.Doc + y-indexeddb + the view binding
       // (which activates on `isActive`) — independent of any connection. Edits
@@ -819,7 +826,9 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
           // ('cached') are valid join targets. Unknown ids (e.g. a doc not
           // yet registered at startup) default to allowed.
           const record = useDocumentRegistry.getState().getRecord(docId);
-          return (!record || record.type !== 'local') && !waitsToBeJoined();
+          if ((record && record.type === 'local') || waitsToBeJoined()) return false;
+          // What this device has of a new one goes into its Y.Doc before the workspace's blank one does.
+          return !isBeingMade(docId) || get().isAdopted;
         },
       });
 
@@ -909,6 +918,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       });
     },
 
+    joinMade: () => syncProvider?.resync(),
+
     stopSession: () => {
       // Tear down the doc engine AND drop the relay identity.
       teardownSession(set, { preserveAuth: false });
@@ -951,7 +962,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       // document has, token renewal included.
       const { config } = get();
       const restBase = config?.serverUrl ? wsUrlToHttpOrigin(config.serverUrl) : null;
-      const wasSignedIn = useRelayDocumentStore.getState().authenticated;
+      // A new document's socket may not be up yet: the one that asked for it is.
+      const wasSignedIn = useRelayDocumentStore.getState().authenticated || isBeingMade(config?.documentId);
       // The teardown keeps the token (preserveAuth), so whether the session
       // carries on is known before it.
       const token = useConnectionStore.getState().token;
@@ -1005,12 +1017,9 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       // covers the REST-only state — the expiry monitor only checks while a
       // WS session is 'authenticated'.
       const remaining = getTokenTimeRemaining();
-      if (
-        useConnectionStore.getState().token &&
-        remaining !== null &&
-        remaining <= TOKEN_WAKE_REFRESH_WINDOW_MS
-      ) {
-        void attemptTokenRefresh();
+      const { token, host } = useConnectionStore.getState();
+      if (token && remaining !== null && remaining <= TOKEN_WAKE_REFRESH_WINDOW_MS) {
+        void (syncProvider || !host ? attemptTokenRefresh() : renewRestSession(wsUrlToHttpOrigin(host.url)));
       }
 
       if (!syncProvider) return;

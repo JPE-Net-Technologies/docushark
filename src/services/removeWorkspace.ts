@@ -14,6 +14,7 @@
  */
 import { useConnectionStore } from '../store/connectionStore';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
+import { beingMadeFor, doneMaking } from '../store/beingMade';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { documentWorkspaceId } from '../store/documentWorkspace';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
@@ -27,6 +28,7 @@ import {
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { forgetKeptFiles } from '../store/storageRoom';
 import { forgetRefusedSaves } from '../store/refusedSaves';
+import { wantNone } from '../store/wantedDocument';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { purgeLocalDocRoom } from '../collaboration/ensureCollabSession';
 import { clearConnection } from '../api/relayConnection';
@@ -43,9 +45,12 @@ export async function removeCurrentWorkspace(): Promise<void> {
   for (const { record } of Object.values(useDocumentRegistry.getState().entries)) {
     if (isSyncedDocument(record) && record.workspaceId === workspaceId) docIds.add(record.id);
   }
+  beingMadeFor(workspaceId).forEach((id) => docIds.add(id));
 
   // 1. Close its open document, without saving it: a save would put an offline
-  //    copy back (DSK-320). Another workspace's is saved, and closed too.
+  //    copy back (DSK-320). Another workspace's is saved, and closed too. And one
+  //    that was clicked, and is still being fetched, isn't opened any more.
+  wantNone();
   const openDocId = openWorkspaceDocumentId();
   if (openDocId) {
     const isIts = docIds.has(openDocId) || documentWorkspaceId(openDocId) === undefined;
@@ -78,6 +83,7 @@ export async function removeCurrentWorkspace(): Promise<void> {
     documents: Object.fromEntries(Object.entries(documents).filter(([id]) => !stored.includes(id))),
   }));
   docIds.forEach((id) => usePendingSyncPages.getState().clearDoc(id));
+  docIds.forEach(doneMaking);
 
   // 7. Purge the local CRDT rooms (y-indexeddb `host:docId`) for those docs.
   //    Done before step 8 — `purgeLocalDocRoom` derives the room host from the

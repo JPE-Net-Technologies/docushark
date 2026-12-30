@@ -128,7 +128,7 @@ function SummarySwatch({ color }: { color?: string | null }) {
   if (color === 'auto') {
     return <span className="summary-swatch summary-swatch-auto" title="Auto" aria-hidden="true" />;
   }
-  return <span className="summary-swatch" style={{ background: color }} aria-hidden="true" />;
+  return <span className="summary-swatch" style={{ backgroundColor: color }} aria-hidden="true" />;
 }
 
 /**

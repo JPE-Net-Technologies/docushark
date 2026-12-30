@@ -38,8 +38,9 @@ beforeEach(async () => {
   h.removeCurrentWorkspace.mockResolvedValue(undefined);
   h.leaveWorkspace.mockResolvedValue(undefined);
   useConfirmStore.setState({ current: null, queue: [] });
-  await saveConnection('https://relay.test', 'saved', { workspaceName: 'Harbour Survey' });
-  useConnectionStore.getState().setToken(`x.${btoa(JSON.stringify({ sub: 'ben', wsp: [{ id: 'ws', role: 'member' }] }))}.x`, null);
+  const token = `x.${btoa(JSON.stringify({ sub: 'ben', wsp: [{ id: 'ws', role: 'member' }] }))}.x`;
+  await saveConnection('https://relay.test', token, { workspaceName: 'Harbour Survey' });
+  useConnectionStore.getState().setToken(token, null);
   useConnectionStore.getState().setUser({ id: 'ben', username: 'Ben', role: 'member' });
   useRelayDocumentStore.setState({ authenticated: true });
   render(

@@ -42,26 +42,33 @@ import {
   deletionSettledAfter,
   saveStamp,
 } from './relayDocumentStore';
-import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
+import { useCollectionStore } from './collectionStore';
+import { collectionOfDocument } from './workspaceCollections';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
+import { doneMaking, goOnAs, isBeingMade } from './beingMade';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
 import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, useDocumentRegistry } from './documentRegistry';
 import type { NotLiveReason } from './notLive';
 import { isMovingToTrash } from './movingToTrash';
-import { isMovingToPersonal } from './transferStore';
-import { forgetMovedDocument } from './movedDocuments';
+import { wantNone } from './wantedDocument';
+import { whereMoving, type Moving } from './transferStore';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
+import type { MoveToTrashOptions } from '../storage/TrashStorage';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
-import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
+import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, purgeLocalDocRoom, startSessionOfNew, useCollaborationStore } from '../collaboration';
+import { finishMaking } from '../collaboration/finishMaking';
+import { isBlank, takeText } from '../collaboration/handOver';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
 import { mayBeElsewhere, sawCopy } from './notesElsewhere';
 import { deletionsToStore, mergeNotes, type WhiteboardState } from '../types/Whiteboard';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
+import { hasSameContent, isShownNowhereElse, LOOKED_FIRST, noteChangedFrom, noteStored, showsStored, versionBefore } from './shownVersion';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
 import {
@@ -99,6 +106,16 @@ function resolveHomeRelayId(docId: string): string | undefined {
 }
 
 /**
+ * A workspace's document with the collection it's in (JP-159), for a save of the
+ * whole of it: the relay goes by what the document says, and takes one that
+ * names no collection out of the one it's in.
+ */
+function withItsCollection(doc: DiagramDocument): DiagramDocument {
+  const listed = useRelayDocumentStore.getState().relayDocuments[doc.id];
+  return stampCollectionMembership(doc, collectionOfDocument(doc.id, listed));
+}
+
+/**
  * Push a relay document to *its own* relay, or — when that relay isn't the
  * one we're connected to, or we can't reach it — durably cache it and queue
  * the save under the document's home relay for replay when we next connect
@@ -125,6 +142,8 @@ function resolveHomeRelayId(docId: string): string | undefined {
  */
 function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   if (!doc.isRelayDocument) return;
+  // On its way there, the move sends it. Queued as well, it would go later though it wasn't moved.
+  if (whereMoving(doc.id) === 'moving-to-workspace') return;
   // JP-127 (data safety): pin the reconciled blob reference set onto the doc up
   // front so the cached + offline-queued snapshot — and any reconnect replay of
   // it — can never persist a ref-less version. A replayed save that dropped a
@@ -132,18 +151,9 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   // saveToHost recomputes the same set; this guarantees the *queued* copy matches.
   doc = { ...doc, blobReferences: collectBlobReferences(doc) };
 
-  // JP-159: stamp collection membership from the canonical client store so a
-  // content-save can't erase the relay's `collectionId` (the relay derives
-  // metadata wholesale from the body). Stamp the queued + offline-replay copies
-  // too (this runs before every branch below). Strip a stale body membership
-  // only for docs we've already listed (reconcile has run), so a save right
-  // after connect can't drop membership the store hasn't hydrated yet.
+  // Before every branch below, so that the queued + offline-replay copies have it too.
+  doc = withItsCollection(doc);
   const relayStore = useRelayDocumentStore.getState();
-  doc = stampCollectionMembership(
-    doc,
-    useCollectionStore.getState().assignments[doc.id],
-    relayStore.relayDocuments[doc.id] !== undefined,
-  );
 
   // JP-234 diagnostics (temporary): trace the blob-upload trigger on the relay
   // save path. If you don't see this line on a collab edit, the autosave isn't
@@ -170,9 +180,14 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   // (→ prose + CRDT identity lost on the next hydrate). Keep only the local
   // cache so the doc still opens offline.
   if (isCollabContentDoc(doc.id)) {
-    void RelayDocumentCache.put(doc, homeRelayId, workspaceId).catch((e) =>
-      console.error('[persistenceStore] Failed to cache collab edit:', e),
-    );
+    // Not of a new document that the workspace is still being asked to make. If
+    // that comes to nothing, its offline copy would look like one of a document
+    // that has been deleted there.
+    if (!isBeingMade(doc.id)) {
+      void RelayDocumentCache.put(doc, homeRelayId, workspaceId).catch((e) =>
+        console.error('[persistenceStore] Failed to cache collab edit:', e),
+      );
+    }
     // JP-234: the REST `saveToHost` is suppressed above for collab docs (the
     // relay is the sole writer), but that path is also the only blob byte
     // uploader (JP-118) — so a file added mid-collab would sync its FileShape
@@ -220,6 +235,10 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
       });
     return;
   }
+
+  // What's done in a new document gets there as sync data (`beingMade.ts`). Sent
+  // whole as well, everything would be in it twice.
+  if (isBeingMade(doc.id)) return;
 
   // JP-335: pages created offline in a shared doc (pending-sync) must reach the
   // relay over CRDT only — their HTML is blanked in any REST-bound body by
@@ -389,11 +408,11 @@ export interface PersistenceActions {
   saveDocument: () => void;
   /** Save the current document with a new name */
   saveDocumentAs: (name: string) => void;
-  /** Load a document by ID */
-  loadDocument: (id: string) => boolean;
+  /** Load a document by ID. `stay`: at the pages that are open now, for another version of the same document. */
+  loadDocument: (id: string, options?: { stay?: boolean }) => boolean;
   /** Delete a document by ID (soft delete → moves it to the Trash). */
   /** Move a document to the Trash. False when the Trash had no room to keep it: nothing was deleted. */
-  deleteDocument: (id: string) => boolean;
+  deleteDocument: (id: string, options?: Pick<MoveToTrashOptions, 'behind'>) => boolean;
   /** Permanently delete a document, bypassing the Trash and releasing blobs. */
   permanentlyDeleteDocument: (id: string) => void;
   /**
@@ -410,6 +429,19 @@ export interface PersistenceActions {
    * open doc or it isn't a relay document.
    */
   demoteCurrentDocumentToLocal: () => void;
+  /**
+   * Keep the copy here of a document that the workspace didn't take as a personal
+   * one, under an id of its own. The workspace may have the document all the same:
+   * its answer can get lost, and a later save can still be on its way. Under one
+   * id, opening that one would put it in this one's place.
+   */
+  keepAsPersonal: (docId: string) => void;
+  /**
+   * Give a personal document whose id the workspace has too one of its own, for the
+   * same reason. It stays as it is, where it is, and open if it was. False when
+   * there's no such document here.
+   */
+  goOnUnderAnotherId: (docId: string) => boolean;
   /** Rename the current document */
   renameDocument: (name: string) => void;
   /** Export current document as JSON string */
@@ -493,6 +525,9 @@ export class NoRoomToOpenError extends Error {
   }
 }
 
+/** The version that was kept while this tab was out of view (`otherTabs.ts`), until it's saved in view. */
+let keptOutOfView: string | null = null;
+
 /**
  * Save a document to localStorage.
  *
@@ -504,7 +539,7 @@ export class NoRoomToOpenError extends Error {
 export function saveDocumentToStorage(doc: DiagramDocument): void {
   let made: MadeRoom;
   try {
-    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, JSON.stringify(doc), keptWhileWriting([doc.id]), {
+    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, LOOKED_FIRST + JSON.stringify(doc), keptWhileWriting([doc.id]), {
       headroom: true,
     });
   } catch (error) {
@@ -518,6 +553,7 @@ export function saveDocumentToStorage(doc: DiagramDocument): void {
   }
   // Its copy counts its files as in use again.
   forgetKeptFiles([doc.id]);
+  noteStored(doc);
 }
 
 /**
@@ -563,6 +599,7 @@ export function loadDocumentPdfSettings(id: string): import('../types/PDFExport'
  * `before`, the copy there was, had everything.
  */
 function stampChange(doc: DiagramDocument, before: DiagramDocument = doc): void {
+  noteChangedFrom(doc, before.modifiedAt);
   doc.modifiedAt = Date.now();
   if (!doc.isRelayDocument) return;
   if (isInStep(doc.id)) {
@@ -688,10 +725,125 @@ export function deleteDocumentFromStorage(id: string): void {
   try {
     const key = `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`;
     localStorage.removeItem(key);
-    forgetMovedDocument(id);
   } catch (error) {
     console.error('Failed to delete document from localStorage:', error);
   }
+}
+
+/** The new documents that a workspace is being asked to make at this moment. */
+const asked = new Set<string>();
+export const isAskedFor = (docId: string): boolean => asked.has(docId);
+
+/** How long to wait before a request without an answer is made once more. */
+const ASK_AGAIN_MS = 1000;
+
+/**
+ * Ask a workspace to make a document that's only on this device. One that it has
+ * already stays as it is there. Throws when it doesn't take it.
+ */
+export async function askWorkspaceFor(doc: DiagramDocument, workspaceId: string): Promise<void> {
+  const relayDocs = useRelayDocumentStore.getState;
+  const relayId = useConnectionStore.getState().host?.address ?? 'unknown';
+  asked.add(doc.id);
+  try {
+    await relayDocs().saveToHost(doc, 0).catch(async (error: unknown) => {
+      if (error instanceof RelayError) throw error;
+      // That's no answer. The connection broke, perhaps for a moment, or the page
+      // is closing: then it gets no further than this, and the next start asks.
+      await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
+      if (activeWorkspaceId() !== workspaceId) throw error; // it would be made in the one signed in to since
+      return relayDocs().saveToHost(doc, 0);
+    });
+  } catch (error) {
+    // It says that it has it, or only its answer got lost: the document is in its list.
+    if (!(error instanceof VersionConflictError) && !relayDocs().isRelayDocument(doc.id)) throw error;
+  } finally {
+    asked.delete(doc.id);
+  }
+  const metadata = usePersistenceStore.getState().documents[doc.id] ?? getDocumentMetadata(doc);
+  // Another workspace may be signed in to by now. This one has it.
+  useDocumentRegistry.getState().registerRemote(metadata, relayId, 'owner', 'synced', workspaceId);
+  if (activeWorkspaceId() === workspaceId) void relayDocs().fetchDocumentList().catch(() => undefined);
+}
+
+/**
+ * The workspace didn't take a new document. Keep the copy, honestly, as a local
+ * document rather than one that claims a relay record it doesn't have (DSK-195).
+ * This one, whatever is open by now.
+ */
+export async function goOnAsPersonal(docId: string, workspaceId: string): Promise<void> {
+  if (isCollabContentDoc(docId)) {
+    const { getYjsDocument, leaveDocument } = useCollaborationStore.getState();
+    takeText(getYjsDocument()!);
+    leaveDocument();
+  }
+  doneMaking(docId);
+  usePendingSyncPages.getState().clearDoc(docId);
+  usePersistenceStore.getState().keepAsPersonal(docId);
+  // It holds what its queued saves carry, and its sync data.
+  getSyncStateManager().discardPending(docId);
+  await Promise.all([RelayDocumentCache.remove(workspaceId, docId).catch(() => undefined), purgeLocalDocRoom(docId)]);
+}
+
+/** What's stored here of a workspace document, made a personal one. Null when there's nothing. */
+function personalCopyOf(docId: string | null): DiagramDocument | null {
+  const doc = docId === null ? null : loadDocumentFromStorage(docId);
+  if (!doc?.isRelayDocument) return null;
+  doc.isRelayDocument = false;
+  delete doc.ownerId;
+  delete doc.ownerName;
+  delete doc.lockedBy;
+  delete doc.lockedByName;
+  delete doc.lockedAt;
+  delete doc.sharedWith;
+  delete doc.lastModifiedBy;
+  delete doc.lastModifiedByName;
+  delete doc.serverVersion;
+  // A workspace collection can't hold a local doc (JP-366) — the demoted
+  // copy must not carry the workspace's membership stamp. (Tags stay:
+  // they're document content, not scope-bound membership.)
+  delete doc.collectionId;
+  doc.modifiedAt = Date.now();
+  return doc;
+}
+
+/** Store a document under an id of its own, in the place of what's stored under the one it has. Returns it as it's stored. */
+function storeUnderAnotherId(doc: DiagramDocument): DiagramDocument {
+  const own = { ...doc, id: nanoid() };
+  try {
+    saveDocumentToStorage(own);
+    deleteDocumentFromStorage(doc.id);
+    return own;
+  } catch {
+    // No room for both, so the first makes way for the second.
+    deleteDocumentFromStorage(doc.id);
+    try {
+      saveDocumentToStorage(own);
+      return own;
+    } catch {
+      // Another tab took that room. Under its old id it's kept as well.
+      saveDocumentToStorage(doc);
+      return doc;
+    }
+  }
+}
+
+/** List a personal document, stored already, in the place of the one with this id, and open if that was. */
+function listInPlaceOf(docId: string, doc: DiagramDocument): void {
+  if (doc.id !== docId) goOnAs(docId, doc.id); // first: who has it open looks at it as it is
+  const metadata = getDocumentMetadata(doc);
+  const isOpen = usePersistenceStore.getState().currentDocumentId === docId;
+  usePersistenceStore.setState(({ documents: { [docId]: _gone, ...documents } }) => ({
+    documents: { ...documents, [doc.id]: metadata },
+    ...(isOpen && { currentDocumentId: doc.id }),
+  }));
+  const registry = useDocumentRegistry.getState();
+  if (doc.id !== docId) registry.removeDocument(docId);
+  registry.registerLocal(metadata);
+  if (!isOpen) return;
+  showsStored(doc);
+  registry.setActiveDocument(doc.id);
+  localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, doc.id);
 }
 
 /**
@@ -755,7 +907,7 @@ export function isProseHtmlEmpty(html: string): boolean {
  * extra pages? Biased toward returning `false` (treat as having content) so the
  * JP-384 skip-persist guard can never drop a document that holds anything.
  */
-function isDocumentContentEmpty(doc: DiagramDocument): boolean {
+export function isDocumentContentEmpty(doc: DiagramDocument): boolean {
   // More than one canvas/prose page is itself a deliberate edit.
   if (doc.pageOrder.length > 1) return false;
   if ((doc.richTextPages?.pageOrder.length ?? 0) > 1) return false;
@@ -799,6 +951,30 @@ function isPristineUntitled(currentDocumentId: string | null, doc: DiagramDocume
     doc.name === UNTITLED_DOCUMENT_NAME &&
     isDocumentContentEmpty(doc)
   );
+}
+
+/** Whether another tab has deleted the open personal document. It's stored again only for a change made here. */
+export function wasDeletedElsewhere(): boolean {
+  const { currentDocumentId: id, documents } = usePersistenceStore.getState();
+  if (!id || !documents[id] || isRelayDocId(id)) return false;
+  return localStorage.getItem(`${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`) === null;
+}
+
+/** What a copy of a document keeps of it besides its content: its dates, tags and settings, not its workspace. */
+function personalSettingsOf({ createdAt, tags, settings, pdfSettings }: DiagramDocument): DiagramDocument {
+  return { createdAt, tags, settings, pdfSettings } as DiagramDocument;
+}
+
+/** The document with the pages open that are open here, where it still has them. */
+function withOpenPages(doc: DiagramDocument): DiagramDocument {
+  const canvas = usePageStore.getState().activePageId;
+  const writing = useRichTextPagesStore.getState().activePageId;
+  const { pages, richTextPages } = doc;
+  return {
+    ...doc,
+    ...(canvas && pages[canvas] ? { activePageId: canvas } : {}),
+    ...(writing && richTextPages?.pages[writing] ? { richTextPages: { ...richTextPages, activePageId: writing } } : {}),
+  };
 }
 
 /**
@@ -903,9 +1079,12 @@ export function createDocumentFromPageStore(
     if (existingDoc.lastModifiedByName !== undefined) {
       doc.lastModifiedByName = existingDoc.lastModifiedByName;
     }
+    if (existingDoc.isRelayDocument && existingDoc.collectionId !== undefined) {
+      doc.collectionId = existingDoc.collectionId;
+    }
   }
 
-  return doc;
+  return doc.isRelayDocument ? withItsCollection(doc) : doc;
 }
 
 /**
@@ -1037,6 +1216,9 @@ function leaveCollabSessionForLocalDocument(): void {
   if (collab.isActive) collab.leaveDocument();
 }
 
+/** The document index, which every tab writes whole (`sharedBetweenTabs.ts`). */
+const sharedIndex = sharedBetweenTabs<Pick<PersistenceState, 'documents'>>(STORAGE_KEYS.DOCUMENT_INDEX);
+
 export const usePersistenceStore = create<PersistenceState & PersistenceActions>()(
   persist(
     (set, get) => ({
@@ -1054,6 +1236,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           withAutoSaveSuppressed(runBeforeDocumentSwitch);
           cancelPendingAutoSave();
         } else {
+          // Chosen, unlike the empty one that takes the place of a deleted one.
+          wantNone();
           // Finish what belongs to the open document first (a page deletion
           // waiting out its Undo, DSK-260), and save it under its own id, as
           // loadDocument does.
@@ -1108,6 +1292,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
             currentDocumentName: docName,
             isDirty: false,
             lastSavedAt: null,
+            // The one before may have been waiting for its content, and nothing
+            // was saved meanwhile. This one has all of its own.
+            isAwaitingRelayLoad: false,
+            relayDocContentPending: false,
           });
         });
       },
@@ -1136,21 +1324,40 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
 
         // Get existing document for createdAt timestamp and old blob references
-        const existingDoc = docId ? loadDocumentFromStorage(docId) : undefined;
-        const oldBlobRefs = new Set(existingDoc?.blobReferences ?? []);
+        let existingDoc = loadDocumentFromStorage(docId);
+        let name = state.currentDocumentName;
+
+        // It's open in another tab too, and was saved there since it was shown
+        // here. Saved over it, this version would take that one's changes away,
+        // so it becomes a document of its own, if it has any changes itself.
+        const shownBefore = existingDoc && versionBefore(existingDoc);
+        const other = shownBefore ? existingDoc : null;
+        const oldBlobRefs = new Set(other ? [] : (existingDoc?.blobReferences ?? []));
 
         // Create document from current state. Throws DocumentIntegrityError if
         // any page is internally inconsistent — refuse the save in that case
         // so we don't overwrite a good on-disk document with corrupted state.
         let doc: DiagramDocument;
         try {
+          if (isBeingMade(docId) && isCollabContentDoc(docId)) takeText(useCollaborationStore.getState().getYjsDocument()!);
           doc = createDocumentFromPageStore(
             docId,
-            state.currentDocumentName,
+            name,
             // Without a stored copy (another tab removed it, DSK-310), who it's
             // shared with, its tags and its dates come from the index.
-            existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
+            shownBefore ?? existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
           );
+          if (shownBefore && other) {
+            const isNew = !hasSameContent(doc, shownBefore) || isShownNowhereElse(docId);
+            if (!isNew || hasSameContent(doc, other)) {
+              set({ isDirty: false });
+              return;
+            }
+            docId = nanoid();
+            name = `${name} (other version)`;
+            existingDoc = null;
+            doc = createDocumentFromPageStore(docId, name, personalSettingsOf(shownBefore));
+          }
         } catch (err) {
           if (err instanceof DocumentIntegrityError) {
             useNotificationStore.getState().error(
@@ -1166,6 +1373,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // (DSK-310): a workspace document stays one.
         if (!existingDoc && (isRelayDocId(docId) || isCollabContentDoc(docId))) doc.isRelayDocument = true;
         if (existingDoc) stampChange(doc, existingDoc);
+        // Stored again with nothing changed, as after opening another page: a new
+        // date would look like a change to a tab that has it open too.
+        if (existingDoc && !doc.isRelayDocument && hasSameContent(doc, existingDoc)) {
+          doc.modifiedAt = existingDoc.modifiedAt;
+        }
 
         // JP-384: never persist a pristine, never-saved "Untitled Document"
         // (default name + no content). The unload / boot-flush save would
@@ -1195,12 +1407,14 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Save to localStorage
         saveDocumentToStorage(doc);
+        showsStored(doc);
 
         // Update metadata index
         const metadata = getDocumentMetadata(doc);
 
         set((state) => ({
           currentDocumentId: docId,
+          currentDocumentName: name,
           documents: {
             ...state.documents,
             [docId!]: metadata,
@@ -1215,12 +1429,26 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           useDocumentRegistry.getState().setActiveDocument(docId);
         }
 
-        // Save current document ID
-        localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, docId);
+        // Save current document ID. Not for a version that's kept out of view: a
+        // tab that's reloaded opens the last one, and the other tab shows its own.
+        if (document.visibilityState !== 'hidden') keptOutOfView = null;
+        else if (other) keptOutOfView = docId;
+        if (docId !== keptOutOfView) localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, docId);
 
         // If relay document, push to the relay via REST — or cache + queue
         // for replay when offline so the edit isn't lost (JP-106).
         pushRelaySaveOrQueue(doc, 'saveDocument');
+
+        if (other) {
+          useNotificationStore.getState().notify({
+            message: `“${other.name}” was changed in another tab. This tab’s version is now a document of its own, “${name}”.`,
+            severity: 'warning',
+            category: 'permanent',
+            duration: 0,
+            actionLabel: 'Open the other version',
+            onAction: () => get().loadDocument(other.id),
+          });
+        }
       },
 
       // Save with a new name
@@ -1248,6 +1476,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Save to localStorage
         saveDocumentToStorage(doc);
+        showsStored(doc);
 
         // The copy is a LOCAL document. If the original is a relay document,
         // leave its session before the copy becomes the open document, or the
@@ -1277,7 +1506,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       },
 
       // Load a document by ID
-      loadDocument: (id: string): boolean => {
+      loadDocument: (id: string, { stay = false }: { stay?: boolean } = {}): boolean => {
         // Commit any pending autosave under the *current* docId before we
         // flip currentDocumentId. Otherwise the debounced save would fire
         // later and write the new doc's content under the old doc's id —
@@ -1294,7 +1523,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Load into page store (migration-gated)
         try {
-          loadDocumentToPageStore(doc);
+          loadDocumentToPageStore(stay ? withOpenPages(doc) : doc);
         } catch (e) {
           if (e instanceof DocumentVersionError) {
             useNotificationStore.getState().error(e.message);
@@ -1311,6 +1540,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           isAwaitingRelayLoad: false,
           relayDocContentPending: false,
         });
+        showsStored(doc);
 
         // Register in document registry and set as active
         const metadata = getDocumentMetadata(doc);
@@ -1347,7 +1577,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // recoverable (JP-292). Blobs are NOT released here; they stay referenced
       // via the trash mark-set until the entry is purged/emptied/expired
       // (JP-291). Hard removal is `permanentlyDeleteDocument`.
-      deleteDocument: (id: string) => {
+      deleteDocument: (id, options) => {
         const state = get();
         const deletingOpen = state.currentDocumentId === id;
 
@@ -1364,7 +1594,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // decrement — the trashed copy still references them.) If the Trash
         // can't keep it (storage full), nothing is deleted: dropping the
         // active copy then lost the document outright.
-        if (doc && !useTrashStore.getState().trashLocal(doc)) {
+        if (doc && !useTrashStore.getState().trashLocal(doc, options)) {
           return false;
         }
 
@@ -1433,20 +1663,13 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // copy is local-only (a stranded relay doc can't go back to a relay
         // that deleted it — see JP-175). Blob bytes stay in IndexedDB and are
         // already kept alive via the trash mark-set, so refcounts are untouched.
-        const {
-          isRelayDocument: _isRelay,
-          serverVersion: _sv,
-          lockedBy: _lb,
-          lockedByName: _lbn,
-          lockedAt: _la,
-          ...rest
-        } = doc;
-        const localDoc: DiagramDocument = { ...rest, isRelayDocument: false };
+        const localDoc = asLocalDocument(doc);
 
         const key = STORAGE_KEYS.DOCUMENT_PREFIX + localDoc.id;
         const before = localStorage.getItem(key);
-        saveDocumentToStorage(localDoc);
+        // Before anything is stored: it throws for one that can't be read.
         const metadata = getDocumentMetadata(localDoc);
+        saveDocumentToStorage(localDoc);
 
         const { documents } = get();
         try {
@@ -1461,41 +1684,33 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
 
         useDocumentRegistry.getState().registerLocal(metadata);
+        // Back from Trash, it has the id that the workspace was asked to make it with.
+        doneMaking(localDoc.id);
       },
 
       demoteCurrentDocumentToLocal: () => {
-        const docId = get().currentDocumentId;
-        if (!docId) return;
-
         // The open relay doc is mirrored to localStorage by loadRemoteDocument,
         // so it's loadable here. Flip it local in place (mirrors transferToPersonal's
         // field clear, minus the network delete — the relay already removed it).
-        const doc = loadDocumentFromStorage(docId);
-        if (!doc || !doc.isRelayDocument) return;
-
-        doc.isRelayDocument = false;
-        delete doc.ownerId;
-        delete doc.ownerName;
-        delete doc.lockedBy;
-        delete doc.lockedByName;
-        delete doc.lockedAt;
-        delete doc.sharedWith;
-        delete doc.lastModifiedBy;
-        delete doc.lastModifiedByName;
-        delete doc.serverVersion;
-        // A workspace collection can't hold a local doc (JP-366) — the demoted
-        // copy must not carry the workspace's membership stamp. (Tags stay:
-        // they're document content, not scope-bound membership.)
-        delete doc.collectionId;
-        doc.modifiedAt = Date.now();
-
+        const doc = personalCopyOf(get().currentDocumentId);
+        if (!doc) return;
         saveDocumentToStorage(doc);
-        const metadata = getDocumentMetadata(doc);
-        set((state) => ({ documents: { ...state.documents, [docId]: metadata } }));
-
-        const registry = useDocumentRegistry.getState();
-        registry.registerLocal(metadata);
-        registry.setActiveDocument(docId);
+        listInPlaceOf(doc.id, doc);
+      },
+      keepAsPersonal: (docId) => {
+        const doc = personalCopyOf(docId);
+        if (doc) listInPlaceOf(docId, storeUnderAnotherId(doc));
+      },
+      goOnUnderAnotherId: (docId) => {
+        const doc = loadDocumentFromStorage(docId);
+        if (!doc || doc.isRelayDocument) return false;
+        const own = storeUnderAnotherId(doc);
+        const { assignments, assignMany } = useCollectionStore.getState();
+        const { [docId]: collectionId = null } = assignments;
+        listInPlaceOf(docId, own);
+        assignMany([docId], null);
+        assignMany([own.id], collectionId);
+        return true;
       },
 
       // Rename the current document
@@ -1601,6 +1816,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           // Generate new ID to avoid conflicts
           const newId = nanoid();
           doc.id = newId;
+          wantNone();
           doc.modifiedAt = Date.now();
 
           // JP-347: a `collectionId` in an imported/hand-edited file is a stale
@@ -1623,6 +1839,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
           // Load into page store
           loadDocumentToPageStore(doc);
+          showsStored(doc);
 
           // Update metadata index
           const metadata = getDocumentMetadata(doc);
@@ -1844,44 +2061,23 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           documents: { ...state.documents, [newId]: metadata },
         }));
 
-        const relayDocStore = useRelayDocumentStore.getState();
+        const workspaceId = activeWorkspaceId();
+        const answer = askWorkspaceFor(doc, workspaceId);
+        // Asked, over the connection there was. The session brings its own, and
+        // whatever is done in the document from here on goes into its Y.Doc. That
+        // starts empty: what the document is sent with, the workspace puts into
+        // its own, and the two together would have it twice.
+        if (isBlank(doc)) startSessionOfNew(doc, (key, value) => writeMakingRoom(key, value, [newId]));
         try {
-          await relayDocStore.saveToHost(doc);
+          await answer;
         } catch (err) {
-          // The relay never got it. Keep the copy, honestly, as a local
-          // document rather than one that claims a relay record it doesn't
-          // have (DSK-195).
-          get().demoteCurrentDocumentToLocal();
-          const message = err instanceof Error ? err.message : 'Unknown relay error';
-          return { ok: false, error: message };
+          await goOnAsPersonal(newId, workspaceId);
+          return { ok: false, error: err instanceof Error ? err.message : 'Unknown relay error' };
         }
-
-        try {
-
-          // Make the just-created relay doc the live collab target. Without this
-          // the session stays pinned to the previously open doc: `collabDocId`
-          // diverges from `currentDocumentId`, `collabMode` goes false, and prose
-          // silently falls back to the non-collab editor (canvas masks it because
-          // its sync ignores the id match). `saveToHost` doesn't change the
-          // registry record type, so the doc is still registered `local` from
-          // `saveDocumentAs` — re-register it as remote via the list, then switch,
-          // mirroring DocumentBrowser's proven promote path. [JP-174]
-          useDocumentRegistry.getState().removeDocument(newId);
-          await relayDocStore.fetchDocumentList();
-          // Dropping the local entry cleared the active document, and the list
-          // doesn't set it, so nothing could tell this one was open: Share
-          // said "Open a document to share it." and Version history left
-          // Tools (DSK-308). Name it again while it's still the one open.
-          if (get().currentDocumentId === newId) {
-            useDocumentRegistry.getState().setActiveDocument(newId);
-          }
-          await ensureCollabSessionForDoc(newId);
-
-          return { ok: true, docId: newId };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : 'Unknown relay error';
-          return { ok: false, error: message };
-        }
+        // Its session joins it now (`useCollaborationSync`), if that has begun and it's still open.
+        if (isBeingMade(newId)) void finishMaking(newId);
+        else await ensureCollabSessionForDoc(newId);
+        return { ok: true, docId: newId };
       },
 
       newWorkspaceDocument: async () => {
@@ -1894,8 +2090,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // Rename a document by id (any document, active or not, local or relay).
       renameDocumentById: async (docId: string, newName: string) => {
         // Trash keeps the copy it took when the move began: a later name
-        // would be lost with the document. So does a move to Personal.
-        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
+        // would be lost with the document. So does a move elsewhere.
+        const moving = whereMoving(docId);
+        if (moving) return { ok: false, reason: moving };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         // Active doc takes the simpler path that also updates pageStore-driven
         // titles via the existing renameDocument action, which keeps to the
@@ -1907,7 +2104,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           return { ok: true };
         }
 
-        if (isWorkspaceDocument(docId)) {
+        if (isCalledByWorkspace(docId)) {
           return changeWorkspaceDetails(docId, { name: newName });
         }
 
@@ -1939,12 +2136,13 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       setDocumentTags: async (docId: string, tags: string[]) => {
         // As for a rename: the copy in Trash would lose them, and the open
         // document keeps to the read-only gate.
-        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
+        const moving = whereMoving(docId);
+        if (moving) return { ok: false, reason: moving };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         const refused = docId === get().currentDocumentId ? refusedByGate() : null;
         if (refused) return refused;
         const normalized = normalizeTags(tags);
-        if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
+        if (docId !== get().currentDocumentId && isCalledByWorkspace(docId)) {
           const shown = useDocumentRegistry.getState().getRecord(docId)?.tags;
           return tagsEqual(shown, normalized) ? { ok: true } : changeWorkspaceDetails(docId, { tags: normalized });
         }
@@ -1975,11 +2173,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           return { ok: true };
         }
 
-        if (doc.isRelayDocument && isRelayAuthenticated()) {
+        if (doc.isRelayDocument && !isBeingMade(docId) && isRelayAuthenticated()) {
           const relayDocStore = useRelayDocumentStore.getState();
           if (relayDocStore.authenticated) {
             try {
-              await relayDocStore.saveToHost(doc, doc.serverVersion);
+              await relayDocStore.saveToHost(withItsCollection(doc), doc.serverVersion);
             } catch (err) {
               if (err instanceof VersionConflictError) {
                 return { ok: false, reason: 'version-conflict' };
@@ -2131,6 +2329,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // a browser that stored "off" recovers on its next load and older code
       // still reads what this writes.
       version: 1,
+      storage: sharedIndex.storage,
       partialize: (state) => ({
         // Only the document index, never current-document state or the
         // autosave switch.
@@ -2146,6 +2345,12 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
     }
   )
 );
+
+sharedIndex.follow(usePersistenceStore, ({ documents }, { currentDocumentId: open, documents: here }) => {
+  // The open document stays listed though another tab deleted it: its next save stores it again.
+  const openHere = open ? here[open] : undefined;
+  return { documents: open && openHere ? { [open]: openHere, ...documents } : documents };
+});
 
 /**
  * True when `docId` is a relay/cloud document. Classified by the durable
@@ -2249,7 +2454,7 @@ type DetailsResult =
       ok: false;
       // `moving-to-…`: the document is on its way there; the last ones: the open
       // document can't be edited here (the read-only gate), for now or at all.
-      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'moving-to-personal' | NotLiveReason | 'read-only';
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | Moving | NotLiveReason | 'read-only';
       message?: string;
     };
 
@@ -2260,9 +2465,31 @@ function refusedByGate(): Extract<DetailsResult, { ok: false }> | null {
   return { ok: false, reason: isNotLive(reason) ? reason : 'read-only' };
 }
 
-function isWorkspaceDocument(docId: string): boolean {
+/** A document as this device keeps its own: without what only a relay sets. */
+export function asLocalDocument(doc: DiagramDocument): DiagramDocument {
+  const {
+    isRelayDocument: _isRelay,
+    serverVersion: _sv,
+    lockedBy: _lb,
+    lockedByName: _lbn,
+    lockedAt: _la,
+    ...rest
+  } = doc;
+  return { ...rest, isRelayDocument: false };
+}
+
+/** Whether a workspace has it, as far as this device knows. */
+export function isWorkspaceDocument(docId: string): boolean {
   const record = useDocumentRegistry.getState().getRecord(docId);
   return (record && isSyncedDocument(record)) || loadDocumentFromStorage(docId)?.isRelayDocument === true;
+}
+
+/**
+ * Whether the workspace has its name and tags. Not of one that it's only being
+ * asked to make: those go there with everything else (`beingMade.ts`).
+ */
+function isCalledByWorkspace(docId: string): boolean {
+  return isWorkspaceDocument(docId) && !(isBeingMade(docId) && useDocumentRegistry.getState().getRecord(docId)?.type === 'local');
 }
 
 /** The open document's id, if it's a workspace document. */
@@ -2374,9 +2601,10 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
 
   // The views already follow the document's Y.Doc, since the relay was out of
   // reach at first (DSK-318). The sync brings the rest. The relay's copy would
-  // replace the canvas, and what was drawn meanwhile isn't in it.
+  // replace the canvas, and what was drawn meanwhile isn't in it. Of a new
+  // document (`beingMade.ts`) it has the blank one at most.
   const session = useCollaborationStore.getState();
-  if (hydrated && session.isAdopted && session.config?.documentId === docId) {
+  if (hydrated && (isBeingMade(docId) || (session.isAdopted && session.config?.documentId === docId))) {
     usePersistenceStore.setState({ isAwaitingRelayLoad: false });
     return;
   }
@@ -2398,6 +2626,8 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
   try {
     // Without any content yet, this device's copy beats none, however old.
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId, { orCopyHere: !hydrated });
+    // Whatever was opened meanwhile, or made with New, stays.
+    if (usePersistenceStore.getState().currentDocumentId !== docId) return;
 
     // JP-127: a save can fail or be interrupted (a stalled upload, a dropped
     // non-"Not connected" error) without ever reaching the durable sync queue,
@@ -2580,13 +2810,9 @@ export async function putBackOnHost(
   version: number,
   textFollows: ReadonlySet<string>,
 ): Promise<boolean> {
-  const { relayDocuments, saveToHost } = useRelayDocumentStore.getState();
+  const { saveToHost } = useRelayDocumentStore.getState();
   // As every whole save: `pushRelaySaveOrQueue` says why.
-  const doc = stampCollectionMembership(
-    { ...copy, blobReferences: collectBlobReferences(copy) },
-    useCollectionStore.getState().assignments[copy.id],
-    relayDocuments[copy.id] !== undefined,
-  );
+  const doc = withItsCollection({ ...copy, blobReferences: collectBlobReferences(copy) });
   try {
     await saveToHost(doc, version, { textFollows });
   } catch (error) {

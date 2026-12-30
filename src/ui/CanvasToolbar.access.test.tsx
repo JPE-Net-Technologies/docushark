@@ -93,16 +93,19 @@ describe('the canvas toolbar on a read-only document', () => {
     expect(accessLabel()).toBeNull();
   });
 
-  it('says Moving to Personal… while the document moves there, and gives the tools back when the move fails', () => {
+  it.each([
+    ['to-personal', 'Moving to Personal'],
+    ['to-relay', 'Moving to the workspace'],
+  ] as const)('says so while the document moves (%s), and gives the tools back when the move fails', (to, moving) => {
     openWorkspaceDocument('owner');
     render(<CanvasToolbar />);
 
-    act(() => useTransferStore.getState().begin(ID, 'to-personal'));
+    act(() => useTransferStore.getState().begin(ID, to));
     expect(rectangleTool()).toBeNull();
     expect(accessLabel()).toEqual({
-      text: 'Moving to Personal…',
-      tip: 'Moving to Personal',
-      description: 'This document is moving to Personal.',
+      text: `${moving}…`,
+      tip: moving,
+      description: `This document is ${moving.replace('M', 'm')}.`,
     });
 
     act(() => useTransferStore.getState().fail('no'));
@@ -110,11 +113,9 @@ describe('the canvas toolbar on a read-only document', () => {
     expect(accessLabel()).toBeNull();
   });
 
-  it('leaves the tools alone while it moves to the workspace, or another document moves', () => {
+  it('leaves the tools alone while another document moves', () => {
     openWorkspaceDocument('owner');
     render(<CanvasToolbar />);
-    act(() => useTransferStore.getState().begin(ID, 'to-relay'));
-    expect(accessLabel()).toBeNull();
     act(() => useTransferStore.getState().begin('another', 'to-personal'));
     expect(accessLabel()).toBeNull();
   });

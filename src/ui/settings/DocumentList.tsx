@@ -25,6 +25,8 @@ import { TagEditorPopover } from '../TagEditorPopover';
 import {
   DropdownMenu,
   menuAction,
+  menuHeading,
+  menuNote,
   MENU_SEPARATOR,
   type DropdownMenuEntry,
 } from '../components/DropdownMenu';
@@ -32,6 +34,7 @@ import { VersionHistoryPanel } from '../VersionHistoryPanel';
 import { openAccessPanel } from '../access/accessPanelStore';
 import { CollectionActionsMenu } from './CollectionActionsMenu';
 import { isWorkspaceCollection, type Collection } from '../../store/collectionStore';
+import { mayMoveDocument } from '../../store/collectionSync';
 import { useBreakpoint } from '../layout/useBreakpoint';
 import type { DocumentBrowserView } from '../../store/uiPreferencesStore';
 import type { DocumentRecord } from '../../types/DocumentRegistry';
@@ -65,12 +68,13 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
     filterMode,
     collapsedMap,
     toggleCollapsed,
-    activeCollectionMenu,
-    setActiveCollectionMenu,
     handleRenameCollection,
     handleDeleteCollection,
     handleRecolor,
     collections,
+    chosenCollection,
+    workspaceName,
+    mayChangeWorkspaceCollections,
     assignments,
     handleAssignToCollection,
     handleAssignNewCollectionFor,
@@ -119,8 +123,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
     : undefined;
 
   const onOpen = async (id: string) => {
-    await handleOpen(id);
-    onOpened?.(id);
+    if (await handleOpen(id)) onOpened?.(id);
   };
 
   const renderCard = (record: DocumentRecord) => {
@@ -128,6 +131,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
     // Its name and tags change only while it can be edited, and isn't moving
     // to Trash.
     const editable = canEdit(record, currentUser?.id, currentUser?.role) && movingToTrash[record.id] !== true;
+    const movable = mayMoveDocument(record) && movingToTrash[record.id] !== true;
     // Tag edits (JP-388): local docs always; workspace docs only with a usable
     // relay session; cached (offline-only) docs are read-only for tags —
     // offline tag-queueing is deliberately out of scope for this slice.
@@ -163,8 +167,11 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
         collectionAccent={accent}
         collections={collections}
         currentCollectionId={assignments[record.id] ?? null}
-        onAssignCollection={handleAssignToCollection}
-        onCreateCollectionFor={handleAssignNewCollectionFor}
+        collectionsNote={record.type === 'local' ? undefined : workspaceCollectionsNote(model)}
+        onAssignCollection={movable ? handleAssignToCollection : undefined}
+        onCreateCollectionFor={
+          movable && (record.type === 'local' || mayChangeWorkspaceCollections) ? handleAssignNewCollectionFor : undefined
+        }
         connectedRelayAddress={model.connectedRelayAddress}
         offlineStatus={offlineStatuses.get(record.id)}
         offlineProgress={offlineProgress.get(record.id) ?? null}
@@ -201,15 +208,17 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
                 Clear search
               </button>
             </>
-          ) : model.collectionFilter !== null ? (
+          ) : chosenCollection ? (
             <>
               <span className="document-browser__empty-ico" aria-hidden="true">
                 <FolderOpen size={22} />
               </span>
               <p>This collection is empty.</p>
-              <span className="document-browser__empty-sub">
-                Use a document&apos;s “Move to collection” action to file it here.
-              </span>
+              {(!isWorkspaceCollection(chosenCollection) || mayChangeWorkspaceCollections) && (
+                <span className="document-browser__empty-sub">
+                  Use a document&apos;s “Move to collection” action to file it here.
+                </span>
+              )}
             </>
           ) : filterMode === 'shared' ? (
             <>
@@ -266,12 +275,17 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
               onToggle={() => toggleCollapsed(key)}
               view={view}
               renderCard={renderCard}
-              isMenuOpen={activeCollectionMenu === key}
-              onOpenMenu={() => setActiveCollectionMenu(activeCollectionMenu === key ? null : key)}
-              onCloseMenu={() => setActiveCollectionMenu(null)}
-              onRename={handleRenameCollection}
-              onDelete={handleDeleteCollection}
-              onRecolor={handleRecolor}
+              workspaceName={workspaceName}
+              actions={
+                collection && (!isWorkspaceCollection(collection) || mayChangeWorkspaceCollections) ? (
+                  <CollectionActionsMenu
+                    collection={collection}
+                    onRename={handleRenameCollection}
+                    onDelete={(deleted) => void handleDeleteCollection(deleted)}
+                    onRecolor={handleRecolor}
+                  />
+                ) : null
+              }
             />
           );
         })
@@ -292,6 +306,14 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
   );
 }
 
+/** What to say, where a workspace's collections would be offered, while they aren't known. */
+function workspaceCollectionsNote({ collectionsStatus, canReachWorkspace }: DocumentBrowserModel): string | undefined {
+  if (collectionsStatus === 'known') return undefined;
+  return collectionsStatus === 'loading' && canReachWorkspace
+    ? 'Loading the workspace’s collections…'
+    : 'The workspace’s collections couldn’t be loaded.';
+}
+
 /**
  * SelectionBar — bulk-action affordance shown when documents are multi-selected.
  * Sticky at the top of the scrolling content area so bulk actions stay in
@@ -303,7 +325,11 @@ export function SelectionBar({ model }: { model: DocumentBrowserModel }) {
   const {
     documentList,
     selectedIds,
+    selectedToMove,
     collections,
+    assignments,
+    workspaceName,
+    mayChangeWorkspaceCollections,
     allTags,
     handleBulkAssign,
     handleBulkAssignNewCollection,
@@ -332,32 +358,39 @@ export function SelectionBar({ model }: { model: DocumentBrowserModel }) {
     setBulkTags([]);
   }, []);
 
-  // Same ordering as the per-card "Move to collection" submenu.
-  const assignEntries: DropdownMenuEntry[] = [
-    ...collections.map((c) =>
-      menuAction({
-        id: `collection-${c.id}`,
-        label: c.name,
-        swatchColor: c.color ?? null,
-        onSelect: () => handleBulkAssign(c.id),
-      }),
-    ),
-    ...(collections.length > 0
-      ? [
-          menuAction({
-            id: 'collection-remove',
-            label: 'Remove from collection',
-            onSelect: () => handleBulkAssign(null),
-          }),
-          MENU_SEPARATOR,
-        ]
-      : []),
-    menuAction({
-      id: 'collection-new',
-      label: '+ New collection…',
-      onSelect: () => void handleBulkAssignNewCollection(),
-    }),
-  ];
+  // The collections that fit some of the selection: the workspace's for its
+  // documents, and this device's for those that are only here.
+  const assignEntries: DropdownMenuEntry[] = [];
+  const offer = (heading: string, fitting: Collection[], note?: string) =>
+    assignEntries.push(
+      ...(fitting.length > 0 || note ? [menuHeading(heading)] : []),
+      ...fitting.map((c) =>
+        menuAction({
+          id: `collection-${c.id}`,
+          label: c.name,
+          title: c.name,
+          swatchColor: c.color ?? null,
+          onSelect: () => handleBulkAssign(c.id),
+        }),
+      ),
+      ...(note ? [menuNote(note)] : []),
+    );
+  const hasTheirs = selectedToMove.some((d) => d.type !== 'local');
+  const hasMine = selectedToMove.some((d) => d.type === 'local');
+  if (hasTheirs) offer(workspaceName ?? 'Cloud workspace', collections.filter(isWorkspaceCollection), workspaceCollectionsNote(model));
+  if (hasMine) offer('This device', collections.filter((c) => !isWorkspaceCollection(c)));
+  if (selectedToMove.some((d) => assignments[d.id] !== undefined)) {
+    if (assignEntries.length > 0) assignEntries.push(MENU_SEPARATOR);
+    assignEntries.push(
+      menuAction({ id: 'collection-remove', label: 'Remove from collection', onSelect: () => handleBulkAssign(null) }),
+    );
+  }
+  if (hasMine || (hasTheirs && mayChangeWorkspaceCollections)) {
+    if (assignEntries.length > 0) assignEntries.push(MENU_SEPARATOR);
+    assignEntries.push(
+      menuAction({ id: 'collection-new', label: '+ New collection…', onSelect: () => void handleBulkAssignNewCollection() }),
+    );
+  }
 
   return (
     <div className="document-browser__selection-bar">
@@ -373,19 +406,21 @@ export function SelectionBar({ model }: { model: DocumentBrowserModel }) {
         </button>
       </div>
       <div className="document-browser__selection-actions">
-        <DropdownMenu
-          trigger={
-            <>
-              <FolderInput size={14} aria-hidden="true" />
-              <span className="document-browser__bulk-label">Add to collection</span>
-              <ChevronDown size={12} aria-hidden="true" />
-            </>
-          }
-          triggerClassName="document-browser__bulk-btn"
-          triggerTitle="Add to collection"
-          entries={assignEntries}
-          align="left"
-        />
+        {assignEntries.length > 0 && (
+          <DropdownMenu
+            trigger={
+              <>
+                <FolderInput size={14} aria-hidden="true" />
+                <span className="document-browser__bulk-label">Add to collection</span>
+                <ChevronDown size={12} aria-hidden="true" />
+              </>
+            }
+            triggerClassName="document-browser__bulk-btn"
+            triggerTitle="Add to collection"
+            entries={assignEntries}
+            align="left"
+          />
+        )}
         <button
           className="document-browser__bulk-btn"
           title="Add tags"
@@ -440,13 +475,9 @@ interface CollectionSectionProps {
   view: DocumentBrowserView;
   onToggle: () => void;
   renderCard: (record: DocumentRecord) => React.ReactNode;
-  // Collection menu props — only supplied for user-defined collection sections.
-  isMenuOpen?: boolean | undefined;
-  onOpenMenu?: (() => void) | undefined;
-  onCloseMenu?: (() => void) | undefined;
-  onRename?: ((collection: Collection) => void) | undefined;
-  onDelete?: ((collection: Collection) => void) | undefined;
-  onRecolor?: ((collection: Collection, color: string | undefined) => void) | undefined;
+  workspaceName: string | null;
+  /** The collection's actions menu, for one they can change. */
+  actions: React.ReactNode;
 }
 
 function CollectionSection({
@@ -456,20 +487,12 @@ function CollectionSection({
   view,
   onToggle,
   renderCard,
-  isMenuOpen,
-  onOpenMenu,
-  onCloseMenu,
-  onRename,
-  onDelete,
-  onRecolor,
+  workspaceName,
+  actions,
 }: CollectionSectionProps) {
-  const isUnassigned = collection === null;
-  // Show the collection-actions menu + swatch only for real user-defined
-  // collections, never for the unassigned section.
-  const showMenu = collection !== null;
-  const showSwatch = !isUnassigned;
-  const title = collection !== null ? collection.name : 'Unassigned';
-  const ScopeIcon = collection && isWorkspaceCollection(collection) ? Cloud : HardDrive;
+  const isTheirs = collection !== null && isWorkspaceCollection(collection);
+  const PlaceIcon = isTheirs ? Cloud : HardDrive;
+  const place = isTheirs ? `In ${workspaceName ?? 'the workspace'}` : 'On this device';
   return (
     <div className="document-browser__section">
       <div className="document-browser__section-header">
@@ -483,35 +506,21 @@ function CollectionSection({
             size={14}
             aria-hidden="true"
           />
-          {showSwatch && (
-            <span
-              className="document-browser__section-swatch"
-              style={collection?.color ? { background: collection.color } : undefined}
-            />
-          )}
+          {/* The unassigned section has neither. */}
           {collection && (
-            <ScopeIcon
-              size={13}
-              className="document-browser__section-scope"
-              aria-label={
-                isWorkspaceCollection(collection) ? 'Workspace collection' : 'Local collection'
-              }
-            />
+            <>
+              <span className="document-browser__section-swatch" style={{ backgroundColor: collection.color }} />
+              <span className="document-browser__section-place" role="img" title={place} aria-label={place}>
+                <PlaceIcon size={13} aria-hidden="true" />
+              </span>
+            </>
           )}
-          <span className="document-browser__section-title">{title}</span>
+          <span className="document-browser__section-title" title={collection?.name}>
+            {collection?.name ?? 'Unassigned'}
+          </span>
           <span className="document-browser__section-count">{docs.length}</span>
         </button>
-        {showMenu && collection && onRename && onDelete && onRecolor && (
-          <CollectionActionsMenu
-            collection={collection}
-            isOpen={isMenuOpen === true}
-            onOpen={() => onOpenMenu?.()}
-            onClose={() => onCloseMenu?.()}
-            onRename={onRename}
-            onDelete={onDelete}
-            onRecolor={onRecolor}
-          />
-        )}
+        {actions}
       </div>
       {!collapsed && (
         <div

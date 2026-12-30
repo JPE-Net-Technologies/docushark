@@ -34,7 +34,7 @@ vi.mock('./RelayDocumentCache', () => ({
   RelayDocumentCache: { blobReferences: async () => state.offline },
 }));
 
-import { BlobGarbageCollector } from './BlobGarbageCollector';
+import { BlobGarbageCollector, whileFilesArrive } from './BlobGarbageCollector';
 import type { BlobStorage } from './BlobStorage';
 import type { BlobMetadata } from './BlobTypes';
 
@@ -50,7 +50,7 @@ function collector(ids = ['mine-blob', 'offline-blob', 'unused-blob']) {
     deleteBlob: async (id: string) => void deleted.push(id),
     listAllShapeItems: async () => state.library,
   } as unknown as BlobStorage;
-  return { gc: new BlobGarbageCollector(storage), deleted };
+  return { gc: new BlobGarbageCollector(storage), deleted, storage };
 }
 
 describe('clean-up and offline copies (DSK-310)', () => {
@@ -115,5 +115,58 @@ describe('clean-up and offline copies (DSK-310)', () => {
     expect((await gc.collectGarbage()).blobsDeleted).toBe(0);
     expect((await gc.collectGarbageIncremental()).blobsDeleted).toBe(0);
     expect(deleted).toEqual([]);
+  });
+
+  it.each([
+    ['collectGarbage', 1],
+    ['collectGarbageIncremental', 10],
+  ] as const)('%s stops when files arrive, and they wait for those being deleted', async (sweep, atOnce) => {
+    const { gc, deleted, storage } = collector(Array.from({ length: 25 }, (_, n) => `unused-${n}`));
+    let go = () => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const remove = storage.deleteBlob;
+    const started = new Promise<void>((resolve) => {
+      storage.deleteBlob = async (id) => {
+        resolve();
+        await held;
+        await remove(id);
+      };
+    });
+    const sweeping = gc[sweep]();
+    await started;
+    const goneByThen = whileFilesArrive(async () => {
+      const before = deleted.length;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return [before, deleted.length];
+    });
+    go();
+    expect(await goneByThen).toEqual([atOnce, atOnce]);
+    expect(await sweeping).toMatchObject({ blobsDeleted: atOnce, bytesFreed: atOnce * 10 });
+    expect(deleted).toHaveLength(atOnce);
+  });
+
+  it('lists no files as unused while some arrive, and those wait for every clean-up that’s deleting', async () => {
+    const slow = collector(['unused-1']);
+    const quick = collector(['unused-2']);
+    let go = () => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const remove = slow.storage.deleteBlob;
+    slow.storage.deleteBlob = (id) => held.then(() => remove(id));
+    const sweeping = [slow.gc.collectGarbage(), quick.gc.collectGarbage()];
+    await vi.waitFor(() => expect(quick.deleted).toEqual(['unused-2']));
+    const { gc } = collector(['arriving']);
+    const arriving = whileFilesArrive(async () => [slow.deleted.length, (await gc.getOrphanedBlobs()).length]);
+    go();
+    expect(await arriving).toEqual([1, 0]);
+    expect(await gc.getOrphanedBlobs()).toHaveLength(1);
+    await Promise.all(sweeping);
+  });
+
+  it('counts what it deleted, not what it couldn’t', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gc, storage } = collector(['unused-1', 'unused-2']);
+    const remove = storage.deleteBlob;
+    storage.deleteBlob = (id) => (id === 'unused-1' ? Promise.reject(new Error('disk')) : remove(id));
+    expect(await gc.collectGarbage()).toMatchObject({ blobsDeleted: 1, bytesFreed: 10 });
   });
 });

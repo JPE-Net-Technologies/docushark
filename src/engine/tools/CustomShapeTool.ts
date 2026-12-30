@@ -9,7 +9,9 @@
 import { BaseTool, ToolContext } from './Tool';
 import { NormalizedPointerEvent } from '../InputHandler';
 import { ToolType } from '../../store/sessionStore';
+import { willLandIn } from '../../services/stillThere';
 import { useCustomShapeLibraryStore } from '../../store/customShapeLibraryStore';
+import { useNotificationStore } from '../../store/notificationStore';
 import { deserializeShapes } from '../../utils/shapeSerializer';
 import type { CustomShapeItem } from '../../storage/ShapeLibraryTypes';
 
@@ -64,10 +66,18 @@ export class CustomShapeTool extends BaseTool {
     if (event.button !== 'left') return;
 
     // Load item if not already loaded
+    const mustStillFit = willLandIn('canvas');
     const item = await this.loadItem();
     if (!item) {
       console.error('Failed to load custom shape item:', this.itemId);
       ctx.setActiveTool('select');
+      return;
+    }
+
+    try {
+      mustStillFit(`“${item.name}”`);
+    } catch (error) {
+      useNotificationStore.getState().warning((error as Error).message);
       return;
     }
 

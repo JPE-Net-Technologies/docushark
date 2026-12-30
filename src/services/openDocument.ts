@@ -25,63 +25,84 @@ import {
 import { useNotificationStore } from '../store/notificationStore';
 import { RelayError } from '../api/relayClient';
 import { cancelPendingAutoSave } from '../store/autoSaveGuard';
+import { isWanted, want, wantNone } from '../store/wantedDocument';
 
 /**
  * Load `docId` into the editor. Resolves once the document is open, or after
  * the failure has been reported to the user — it never rejects, because every
  * caller so far is a UI affordance with nothing useful to do with a throw.
+ * Says whether it's open: if not, a list that it was clicked in stays.
  *
- * A no-op when the document is already open, or unknown to the registry.
+ * A no-op when the document is already open, or unknown to the registry. One that
+ * takes a while to load doesn't take the place of what was opened meanwhile.
  */
-export async function openDocumentById(docId: string): Promise<void> {
+export async function openDocumentById(docId: string): Promise<boolean> {
   const persistence = usePersistenceStore.getState();
-  if (docId === persistence.currentDocumentId) return;
+  if (docId === persistence.currentDocumentId) {
+    wantNone();
+    return true;
+  }
 
   const entry = useDocumentRegistry.getState().entries[docId];
-  if (!entry) return;
+  if (!entry) return false;
 
   const { record } = entry;
   if (record.type !== 'remote' && record.type !== 'cached') {
+    wantNone();
     persistence.loadDocument(docId);
-    return;
+    return isOpen(docId);
   }
 
+  const wish = want(docId);
+  wish.requests += 1;
   try {
     // A document whose content the workspace lost opens with this device's copy,
     // to be put back (`LostContentBanner`).
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId, { orCopyHere: true });
-    usePersistenceStore.getState().loadRemoteDocument(doc);
+    if (isWanted(wish)) {
+      usePersistenceStore.getState().loadRemoteDocument(doc);
+      wantNone();
+    }
   } catch (error) {
-    // Refused before anything moved (no room for its copy, or newer than this
-    // build): the refusal says why in its own words.
-    if (error instanceof NoRoomToOpenError || error instanceof DocumentVersionError) {
-      useNotificationStore.getState().error(error.message);
-      return;
-    }
-    console.error('Failed to load relay document:', error);
-    if (error instanceof RelayError && error.status === 404 && useRelayDocumentStore.getState().relayDocuments[docId]) {
-      useNotificationStore
-        .getState()
-        .warning(
-          'Couldn’t open this document. The workspace has lost its content, and this device has no copy of it. ' +
-            'If it was open on another device, open it there.',
-          { category: 'permanent' },
-        );
-      return;
-    }
-    // Being offline is a different problem with a different fix, and the user
-    // can only act on the right one.
-    const offline =
-      error instanceof RelayDocumentUnavailableOfflineError ||
-      (typeof navigator !== 'undefined' && navigator.onLine === false);
+    // Not while a second click's request can still open it.
+    if (isWanted(wish) && wish.requests === 1) sayWhyItStaysClosed(docId, error);
+  }
+  wish.requests -= 1;
+  return isOpen(docId);
+}
+
+const isOpen = (docId: string) => usePersistenceStore.getState().currentDocumentId === docId;
+
+function sayWhyItStaysClosed(docId: string, error: unknown): void {
+  // Refused before anything moved (no room for its copy, or newer than this
+  // build): the refusal says why in its own words.
+  if (error instanceof NoRoomToOpenError || error instanceof DocumentVersionError) {
+    useNotificationStore.getState().error(error.message);
+    return;
+  }
+  console.error('Failed to load relay document:', error);
+  if (error instanceof RelayError && error.status === 404 && useRelayDocumentStore.getState().relayDocuments[docId]) {
     useNotificationStore
       .getState()
       .warning(
-        offline
-          ? 'This document isn’t available offline. Open it while connected, or use “Make available offline” first, then reopen.'
-          : 'Couldn’t open this document. Check your connection and try again.',
+        'Couldn’t open this document. The workspace has lost its content, and this device has no copy of it. ' +
+          'If it was open on another device, open it there.',
+        { category: 'permanent' },
       );
+    return;
   }
+  // Being offline is a different problem with a different fix, and the user
+  // can only act on the right one.
+  const offline =
+    error instanceof RelayDocumentUnavailableOfflineError ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false);
+  useNotificationStore
+    .getState()
+    .warning(
+      offline
+        ? 'This document isn’t available offline. Open it while connected, or use “Make available offline” first, then reopen.'
+        : 'Couldn’t open this document. Check your connection and try again.',
+    );
 }
 
 /**
@@ -104,13 +125,20 @@ export async function openRestoredDocument(
   how: { inPlace: boolean },
   openDocuments?: () => void,
 ): Promise<void> {
-  const supersededView = () => how.inPlace && usePersistenceStore.getState().currentDocumentId === docId;
+  const supersededView = () => how.inPlace && isOpen(docId);
+  // Somebody can go on to another document meanwhile. One that's reloaded has to
+  // be open still, and a copy has to be the last one that was asked for.
+  const wish = isOpen(docId) ? null : want(docId);
+  const isStillFor = () => (wish ? isWanted(wish) : isOpen(docId));
   try {
     if (supersededView()) cancelPendingAutoSave();
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    if (!isStillFor()) return;
     if (supersededView()) cancelPendingAutoSave();
     usePersistenceStore.getState().loadRemoteDocument(doc);
+    if (wish) wantNone();
   } catch (error) {
+    if (!isStillFor()) return;
     console.error('Failed to open restored document:', error);
     const persistence = usePersistenceStore.getState();
     const closed = how.inPlace && persistence.currentDocumentId === docId;

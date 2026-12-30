@@ -143,6 +143,22 @@ describe('RelayClient', () => {
       await client.listDocuments();
       expect(script.calls[0]?.headers['authorization']).toBeUndefined();
     });
+
+    it('asks which one to use at each request, where it was given a function', async () => {
+      let token: string | undefined = 'FIRST';
+      const client = new RelayClient({ baseUrl: 'http://r', token: () => token, fetchImpl: script.fetch });
+      for (const next of ['FIRST', 'RENEWED', undefined]) {
+        token = next;
+        expect(client.getToken()).toBe(next);
+        script.pushJson({ documents: [] });
+        script.pushJson({});
+        await client.listDocuments();
+        await client.getYdoc('d').catch(() => undefined);
+      }
+      expect(script.calls.map(({ headers }) => headers['authorization'])).toEqual([
+        'Bearer FIRST', 'Bearer FIRST', 'Bearer RENEWED', 'Bearer RENEWED', undefined, undefined,
+      ]);
+    });
   });
 
   describe('recovery listing (DSK-43)', () => {
@@ -496,6 +512,32 @@ describe('RelayClient — request timeout (JP-127)', () => {
       requestTimeoutMs: 1000,
     });
     await expect(client.blobExists('abc')).resolves.toBe(false);
+  });
+
+  describe('an answer that begins and doesn’t go on', () => {
+    const client = (status = 200, requestTimeoutMs = 20) => {
+      const never = () => new Promise<never>(() => {});
+      const answer = { ok: status < 400, status, statusText: '', headers: new Headers({ 'content-type': 'application/json' }), json: never, text: never };
+      return new RelayClient({ baseUrl: 'http://relay.test', token: 't', fetchImpl: (async () => answer) as unknown as typeof fetch, requestTimeoutMs });
+    };
+    const isStillOpen = async (asked: Promise<unknown>) => {
+      const ended = vi.fn();
+      asked.then(ended, ended);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return ended.mock.calls.length === 0;
+    };
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['to a change', () => client(200).deleteDocument('d')],
+      ['that refuses it', () => client(500).deleteDocument('d')],
+      ['that refuses a file', () => client(500).blobExists('f'.repeat(64))],
+    ])('ends in time: one %s', async (_, ask) => {
+      await expect(ask()).rejects.toMatchObject({ name: 'RelayError', status: 504 });
+    });
+
+    it('is waited for when a document was asked for, which can be large, or when there’s no limit', async () => {
+      expect([await isStillOpen(client().getDocument('d')), await isStillOpen(client(200, 0).deleteDocument('d'))]).toEqual([true, true]);
+    });
   });
 
   it('does not arm a timeout (no AbortSignal) when requestTimeoutMs is 0', async () => {

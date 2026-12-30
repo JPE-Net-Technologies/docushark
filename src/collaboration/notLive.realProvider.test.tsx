@@ -50,16 +50,33 @@ async function newWorkspaceDocument(): Promise<string> {
   return made.docId;
 }
 
-describe.each([
-  ['made with New', newWorkspaceDocument, []],
-  ['opened for the first time', () => openSaved(), ['theirs']],
-])('a workspace document %s', (_, open, content) => {
-  it.each([
-    ['whose connection is refused', { letsIn: false }],
-    ['whose join is refused', { knows: false }],
-  ])('and %s takes no edits until it goes live, and keeps what was drawn before', async (__, refusal) => {
+const refusals = [
+  ['whose connection is refused', { letsIn: false }],
+  ['whose join is refused', { knows: false }],
+] as const;
+
+describe('a workspace document made with New', () => {
+  // Nobody else has it, so there's nothing that this could lose or replace.
+  it.each(refusals)('and %s is worked on all the same, and has all of it once it goes live', async (_, refusal) => {
     Object.assign(relay, refusal);
-    const id = await open();
+    const id = await newWorkspaceDocument();
+    draw('early');
+    await settle();
+    await reconnect(); // refused once more
+    draw('later');
+    expect([activeDocReadOnlyReason(), inWorkspace(id)]).toEqual([null, []]);
+
+    Object.assign(relay, { letsIn: true, knows: true });
+    await reconnect();
+    expect([activeDocReadOnlyReason(), drawn(), inWorkspace(id)]).toEqual([null, ['early', 'later'], ['early', 'later']]);
+  });
+});
+
+describe('a workspace document opened for the first time', () => {
+  const content = ['theirs'];
+  it.each(refusals)('and %s takes no edits until it goes live, and keeps what was drawn before', async (_, refusal) => {
+    Object.assign(relay, refusal);
+    const id = await openSaved();
     expect(activeDocReadOnlyReason()).toBeNull();
     draw('early');
 
@@ -78,7 +95,12 @@ describe.each([
     expect(drawn()).toEqual([...content, 'early', 'later'].sort());
     expect(inWorkspace(id)).toEqual([...content, 'early', 'later'].sort());
   });
+});
 
+describe.each([
+  ['made with New', newWorkspaceDocument, []],
+  ['opened for the first time', () => openSaved(), ['theirs']],
+])('a workspace document %s', (_, open, content) => {
   it('that goes live at once is editable all along', async () => {
     const given: unknown[] = [];
     const stop = [useDocumentRegistry, useCollaborationStore, useConnectionStore].map((store) =>

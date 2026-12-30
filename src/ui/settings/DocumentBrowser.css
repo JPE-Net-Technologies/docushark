@@ -578,53 +578,6 @@
 }
 
 
-.document-browser__section-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  min-width: 200px;
-  z-index: 20;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: var(--shadow-lg);
-  padding: 4px;
-  display: flex;
-  flex-direction: column;
-}
-
-.document-browser__assign-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  text-align: left;
-  padding: 6px 8px;
-  color: var(--text-primary);
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.document-browser__assign-item:hover {
-  background: var(--bg-hover);
-}
-
-.document-browser__assign-item--danger {
-  color: var(--danger-text);
-}
-
-.document-browser__assign-item--danger:hover {
-  background: var(--danger-bg);
-}
-
-.document-browser__assign-sep {
-  height: 1px;
-  background: var(--border-color);
-  margin: 4px 0;
-}
-
 /* Collection sections */
 .document-browser__section {
   display: flex;
@@ -645,6 +598,7 @@
   align-items: center;
   gap: 6px;
   flex: 1;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
@@ -673,16 +627,22 @@
   flex-shrink: 0;
 }
 
-.document-browser__section-scope {
+.document-browser__section-place {
+  display: inline-flex;
   flex-shrink: 0;
   color: var(--text-muted);
 }
 
 .document-browser__section-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   letter-spacing: 0.2px;
 }
 
 .document-browser__section-count {
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 600;
   color: var(--text-muted);
@@ -714,14 +674,11 @@
   background: var(--bg-secondary);
 }
 
-.document-browser__section-menu-wrap {
-  position: relative;
-}
-
 .document-browser__section-menu-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   width: 22px;
   height: 22px;
   border: none;
@@ -754,87 +711,6 @@
   color: var(--text-muted);
   padding: var(--space-2) 0;
   font-style: italic;
-}
-
-.document-browser__swatch-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-}
-
-.document-browser__swatch {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  cursor: pointer;
-  padding: 0;
-}
-
-/* The current colour is ringed and checked, as on the phone's sheet (DSK-206). */
-.document-browser__swatch {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-}
-
-.document-browser__swatch--current {
-  box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 3px var(--color-primary);
-}
-
-.document-browser__swatch:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-.document-browser__swatch--clear {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-primary);
-  color: var(--text-secondary);
-  line-height: 1;
-}
-
-/* The collection actions sheet's colour row (DSK-196): one row of up-to-44px
-   swatches that shrink to fit a 320px phone rather than wrapping "no colour"
-   onto a line of its own; the current one ringed and checked. */
-.collection-sheet__swatches {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 44px));
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 12px 12px;
-}
-
-.collection-sheet__swatch {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  aspect-ratio: 1;
-  padding: 0;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 50%;
-  color: #fff;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.collection-sheet__swatch--current {
-  box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 4px var(--color-primary);
-}
-
-.collection-sheet__swatch--clear {
-  background: var(--bg-secondary);
-  border: 1px dashed var(--border-color-input, var(--border-color));
-  color: var(--text-secondary);
-}
-
-.collection-sheet__swatch:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 3px;
 }
 
 /* Dark mode tweaks for new controls */
@@ -874,19 +750,6 @@
   background: var(--bg-secondary);
   border-color: var(--border-color);
   color: var(--text-primary);
-}
-
-:root[data-theme="dark"] .document-browser__section-menu {
-  background: var(--bg-secondary);
-  border-color: var(--border-color);
-}
-
-:root[data-theme="dark"] .document-browser__assign-item {
-  color: var(--text-primary);
-}
-
-:root[data-theme="dark"] .document-browser__assign-item:hover {
-  background: var(--bg-tertiary);
 }
 
 :root[data-theme="dark"] .document-browser__section-count {

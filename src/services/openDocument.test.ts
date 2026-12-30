@@ -141,6 +141,50 @@ describe('openDocumentById', () => {
     expect(warning.mock.calls).toEqual([[expect.stringContaining(says), ...options]]);
   });
 
+  describe('when it takes a while', () => {
+    /** What each document's loading waits for: `answers[id]()` lets it come, with an error if it's given one. */
+    const answers: Record<string, (error?: Error) => void> = {};
+    const opened: string[] = [];
+    const warning = vi.fn();
+    beforeEach(() => {
+      opened.length = 0;
+      warning.mockClear();
+      useDocumentRegistry.setState({
+        entries: Object.fromEntries(['slow', 'quick'].map((id) => [id, { record: { id, name: id, type: 'remote' }, isLoading: false }])),
+      } as never);
+      useRelayDocumentStore.setState({
+        loadRelayDocument: (id: string) => new Promise((resolve, reject) => (answers[id] = (error) => (error ? reject(error) : resolve({ id })))),
+      } as never);
+      usePersistenceStore.setState({ currentDocumentId: 'here', loadRemoteDocument: ({ id }: { id: string }) => void opened.push(id) } as never);
+      useNotificationStore.setState({ warning } as never);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    it('the one that was asked for last opens, whichever comes first', async () => {
+      const slow = openDocumentById('slow');
+      const quick = openDocumentById('quick');
+      answers['quick']!();
+      await quick;
+      answers['slow']!();
+      await slow;
+      expect([opened, warning.mock.calls]).toEqual([['quick'], []]);
+    });
+
+    it.each([
+      ['a new document is begun', () => usePersistenceStore.getState().newDocument()],
+      ['the one that’s open is chosen', () => void openDocumentById('here')],
+    ])('it doesn’t take the place of what’s open once %s, nor is it said that it couldn’t be opened', async (_, meanwhile) => {
+      for (const error of [undefined, new Error('500')]) {
+        usePersistenceStore.setState({ currentDocumentId: 'here' });
+        const slow = openDocumentById('slow');
+        meanwhile();
+        answers['slow']!(error);
+        await slow;
+      }
+      expect([opened, warning.mock.calls]).toEqual([[], []]);
+    });
+  });
+
   it('never rejects — callers are UI affordances with nothing to do with a throw', async () => {
     seedRegistry('remote-1', 'remote');
     useRelayDocumentStore.setState({
@@ -152,6 +196,6 @@ describe('openDocumentById', () => {
     useNotificationStore.setState({ warning: vi.fn() } as never);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(openDocumentById('remote-1')).resolves.toBeUndefined();
+    await expect(openDocumentById('remote-1')).resolves.toBe(false);
   });
 });

@@ -50,7 +50,9 @@ function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
-        aria-describedby={request.message ? 'confirm-dialog-message' : undefined}
+        aria-describedby={
+          [request.message && 'confirm-dialog-message', request.details && 'confirm-dialog-details'].filter(Boolean).join(' ') || undefined
+        }
       >
         <h2 id="confirm-dialog-title" className="confirm-dialog__title">
           {request.title}
@@ -60,7 +62,11 @@ function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
             {request.message}
           </p>
         )}
-        {request.details && <p className="confirm-dialog__details">{request.details}</p>}
+        {request.details && (
+          <p id="confirm-dialog-details" className="confirm-dialog__details">
+            {request.details}
+          </p>
+        )}
         <div className="confirm-dialog__actions">
           <button
             ref={cancelRef}
@@ -152,6 +158,7 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder={request.placeholder}
+          maxLength={request.maxLength}
           aria-label={request.label ?? request.title}
         />
         {request.choice && (
@@ -174,6 +181,8 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
                     choice === opt.value ? ' confirm-dialog__choice-btn--on' : ''
                   }`}
                   onClick={() => setChoice(opt.value)}
+                  // The label may be a name, cut short.
+                  title={opt.label}
                 >
                   {opt.label}
                 </button>

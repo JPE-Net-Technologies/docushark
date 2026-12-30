@@ -277,6 +277,13 @@ describe('a workspace document opened while the relay is out of reach, with a si
     expect(relay.getArray(`shapeOrder:${page}`).toArray()).toEqual(['both']);
   });
 
+  it('a page made offline waits for the tab that has it, and one that this tab has is handed over', () => {
+    usePendingSyncPages.setState({ pending: { p1: 'plan', 'made-in-another-tab': 'plan' } });
+    open({ token: 't', room: relay, body: [box('theirs')] });
+    relayAnswers();
+    expect(usePendingSyncPages.getState().pending).toEqual({ 'made-in-another-tab': 'plan' });
+  });
+
   it('is judged afresh for the next document', () => {
     online.mockReturnValue(false);
     open({ token: 't', room: relay, body: [box('theirs')] });

@@ -24,7 +24,7 @@ vi.mock('../store/persistenceStore', () => ({
     id === 'active-doc' ? { id, blobReferences: ['active-blob'] } : null,
 }));
 
-import { BlobGarbageCollector } from './BlobGarbageCollector';
+import { BlobGarbageCollector, whileFilesArrive } from './BlobGarbageCollector';
 import type { BlobStorage } from './BlobStorage';
 import type { BlobMetadata } from './BlobTypes';
 import { moveToTrash, emptyTrash } from './TrashStorage';
@@ -71,6 +71,26 @@ const meta = (id: string): DocumentMetadata => ({ id, name: id, createdAt: 0, mo
 
 describe('BlobGarbageCollector + trash (JP-291)', () => {
   beforeEach(() => localStorageMock.clear());
+
+  it('takes nothing while files arrive before what uses them, nor when some came during the sweep', async () => {
+    const deleted = new Set<string>();
+    const storage = makeFakeStorage(deleted);
+    const gc = new BlobGarbageCollector(storage);
+    await whileFilesArrive(async () => {
+      expect((await gc.collectGarbage()).blobsDeleted).toBe(0);
+      expect((await gc.collectGarbageIncremental()).blobsDeleted).toBe(0);
+    });
+    const { listAllBlobs } = storage;
+    storage.listAllBlobs = async () => {
+      await whileFilesArrive(async () => {});
+      return listAllBlobs();
+    };
+    expect(await gc.getOrphanedBlobs()).toEqual([]);
+
+    storage.listAllBlobs = listAllBlobs;
+    await expect(whileFilesArrive(() => Promise.reject(new Error('no room')))).rejects.toThrow('no room');
+    expect((await gc.collectGarbage()).blobsDeleted).toBe(2);
+  });
 
   it('keeps a blob referenced only by a trashed doc, and reclaims it after empty', async () => {
     moveToTrash(doc('trashed-doc'), meta('trashed-doc'), undefined, { blobReferences: ['trash-blob'] });

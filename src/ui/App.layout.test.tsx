@@ -48,10 +48,12 @@ vi.mock('./Whiteboard', () => ({
 vi.mock('./pages/PageStrip', () => ({ PageStrip: () => null }));
 vi.mock('./pages/PagesOverlay', () => ({ PagesOverlay: () => null }));
 vi.mock('./integrations/MirrorDialogsHost', () => ({ MirrorDialogsHost: () => null }));
+const session = vi.hoisted(() => ({ isGuest: true, start: vi.fn() }));
 vi.mock('../guest/guestSession', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../guest/guestSession')>()),
-  isGuestSession: () => true,
+  isGuestSession: () => session.isGuest,
 }));
+vi.mock('../api/startSession', () => ({ startSession: session.start }));
 vi.mock('../hooks/useAutoSave', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../hooks/useAutoSave')>()),
   useAutoSaveInstall: () => {},
@@ -367,4 +369,12 @@ describe('the Pages sidebar docked (DSK-301)', () => {
       expect(canvas(page).className).not.toContain('is-collapsed');
     });
   });
+});
+
+it('starts the session with how somebody came from the website', () => {
+  session.isGuest = false;
+  const arrival = { signedIn: true, workspaceName: 'Harbour Survey', importIntent: null } as const;
+  render(<App arrival={arrival} />);
+  session.isGuest = true;
+  expect(session.start).toHaveBeenCalledExactlyOnceWith(arrival, expect.any(Function));
 });

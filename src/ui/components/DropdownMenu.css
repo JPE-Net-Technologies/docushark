@@ -133,6 +133,45 @@
   background: var(--text-faint);
 }
 
+/* A row of colours to choose from. The chosen one is ringed and checked. */
+.dropdown-menu__colors {
+  display: flex;
+  gap: 7px;
+  padding: 4px 9px 6px;
+}
+
+.dropdown-menu__color {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 50%;
+  color: #fff;
+  cursor: pointer;
+}
+
+.dropdown-menu__color svg {
+  width: 12px;
+  height: 12px;
+}
+
+.dropdown-menu__color[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 4px var(--color-primary);
+}
+
+.dropdown-menu__color--none {
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-color-input, var(--border-color));
+  color: var(--text-secondary);
+}
+
+.dropdown-menu__color:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .dropdown-menu__separator {
   height: 1px;
   margin: 4px 0;
@@ -149,6 +188,11 @@
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-faint);
+  /* It may be a name, such as a workspace's. */
+  flex: 0 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A heading directly under a separator would double the gap. */
 .dropdown-menu__separator + .dropdown-menu__heading {

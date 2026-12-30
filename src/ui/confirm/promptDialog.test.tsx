@@ -111,6 +111,23 @@ describe('promptDialog', () => {
     await expect(p).resolves.toEqual({ value: 'Personal notes', choice: 'local' });
   });
 
+  it('takes no more characters than it’s told, and any number otherwise', async () => {
+    render(<ConfirmDialogHost />);
+    void promptDialog({ title: 'New collection', maxLength: 120 });
+    expect((await screen.findByRole<HTMLInputElement>('textbox')).maxLength).toBe(120);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    void promptDialog({ title: 'Something else' });
+    expect((await screen.findByRole<HTMLInputElement>('textbox')).maxLength).toBe(-1);
+  });
+
+  it('with a choice: gives each option whole as a tooltip, since a name may be cut short', async () => {
+    render(<ConfirmDialogHost />);
+    const options = [{ value: 'workspace', label: 'Harbour Survey' }, { value: 'local', label: 'This device' }];
+    void promptDialog({ title: 'New collection', choice: { initialValue: 'workspace', options } });
+    await screen.findByRole('textbox');
+    expect(screen.getAllByRole('radio').map((option) => option.title)).toEqual(['Harbour Survey', 'This device']);
+  });
+
   it('with a choice: resolves null on cancel', async () => {
     render(<ConfirmDialogHost />);
     const p = promptDialog({

@@ -228,17 +228,33 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     expect(activeDocReadOnlyReason()).toBeNull();
   });
 
-  it.each(READ_ONLY_REASONS.filter((why) => why !== 'moving-to-personal'))(
-    'on its way to Personal: that, whatever else is true (%s), and the other again when the move stops',
+  it.each(READ_ONLY_REASONS.filter((why) => why !== 'moving-to-personal' && why !== 'moving-to-workspace'))(
+    'on its way to Personal, or to the workspace: that, whatever else is true (%s), and the other again when the move stops',
     (why) => {
       openReadOnlyDocument(why);
       const { result } = renderHook(() => useActiveDocReadOnlyReason());
-      act(() => useTransferStore.getState().begin(OPEN_DOC_ID, 'to-personal'));
-      expect([activeDocReadOnlyReason(), result.current]).toEqual(['moving-to-personal', 'moving-to-personal']);
-      act(() => useTransferStore.getState().fail('no'));
-      expect([activeDocReadOnlyReason(), result.current]).toEqual([why, why]);
+      const reasons = () => [activeDocReadOnlyReason(), result.current];
+      for (const [to, moving] of [['to-personal', 'moving-to-personal'], ['to-relay', 'moving-to-workspace']] as const) {
+        act(() => useTransferStore.getState().begin(OPEN_DOC_ID, to));
+        expect(reasons()).toEqual([moving, moving]);
+        act(() => useTransferStore.getState().fail('no'));
+        expect(reasons()).toEqual([why, why]);
+      }
     },
   );
+
+  it('in the workspace, but not open from there yet: still moving', () => {
+    openEditableDocument();
+    const { begin, setPhase, reset } = useTransferStore.getState();
+    begin(OPEN_DOC_ID, 'to-relay');
+    setPhase('committed');
+    expect(activeDocReadOnlyReason()).toBe('moving-to-workspace');
+    reset();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    begin(OPEN_DOC_ID, 'to-personal');
+    setPhase('committed');
+    expect(activeDocReadOnlyReason()).toBeNull();
+  });
 
   it('the hook answers the same, and follows a change', () => {
     openEditableDocument();

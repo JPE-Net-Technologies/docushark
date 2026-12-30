@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Images } from 'lucide-react';
 import { Icon } from './icons';
 import { useTiptapEditor } from './TiptapEditorContext';
+import { willLandIn } from '../services/stillThere';
+import { useNotificationStore } from '../store/notificationStore';
 import { blobStorage } from '../storage/BlobStorage';
 import { assertUploadable } from '../storage/uploadLimits';
 import { processImageForUpload } from '../utils/imageUtils';
@@ -30,6 +32,7 @@ export function GalleryUploadButton({ className, description, slashTarget = fals
   const handleFiles = async (files: FileList) => {
     if (!editor || files.length === 0) return;
     setIsUploading(true);
+    const mustStillFit = willLandIn('prose');
     try {
       const images: GalleryImage[] = [];
       for (const file of Array.from(files)) {
@@ -47,8 +50,11 @@ export function GalleryUploadButton({ className, description, slashTarget = fals
         }
       }
       if (images.length > 0) {
+        mustStillFit('The gallery', editor);
         editor.chain().focus().insertGallery(images).run();
       }
+    } catch (error) {
+      useNotificationStore.getState().warning(error instanceof Error ? error.message : 'Failed to add the gallery.');
     } finally {
       setIsUploading(false);
       if (inputRef.current) inputRef.current.value = '';
